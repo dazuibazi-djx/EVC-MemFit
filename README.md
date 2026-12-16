@@ -155,7 +155,7 @@ EVC-MemFit adds two evidence controls:
 
 ### EGS: Evidence-Grounded Structured Penetration State
 
-EGS projects observations from a penetration test into a session-scoped, queryable state of entities and relations. The implementation defines Host, Service, Vulnerability, Credential, Access, and Artifact nodes plus typed relations such as `has_port`, `runs_service`, `has_vulnerability`, `authenticates`, `accesses`, and `contains`. Every node and relation must retain a non-empty set of Evidence identifiers.
+EGS projects observations from a penetration test into a session-scoped, queryable state of entities and relations. It can be used by ordinary ReAct execution as well as task-tree execution and is not conditional on generating a task tree. The implementation defines Host, Service, Vulnerability, Credential, Access, and Artifact nodes plus typed relations such as `has_port`, `runs_service`, `has_vulnerability`, `authenticates`, `accesses`, and `contains`. Every node and relation must retain a non-empty set of Evidence identifiers.
 
 Raw Evidence remains the source of truth. A saved tool result can optionally carry a `state_delta`; the system validates and merges the delta under a lock, preserves prior provenance, and retains invalidated objects for audit. A bounded, deterministically ordered active-state view is then exposed to later tasks, while full evidence and the complete state snapshot remain available for verification.
 
@@ -172,7 +172,7 @@ TEC treats each executable leaf under Coordinator-managed task-tree execution as
 
 Contract verification separates hard failures from sufficiency warnings. Missing Evidence, absent tool provenance, wrong task ownership, Evidence from another attempt, proof-type mismatch, changed contract digest, or a hit falsification condition causes rejection. For terminal tasks, missing target content is also a hard failure. Finer tool-name, intermediate content, `min_count`, and expected-effect mismatches may remain warnings for non-terminal tasks.
 
-A rejected submission does not release dependants that are waiting on it. The final thesis uses `YAK_EGHTP_REQUIRE_TASK_CONTRACTS=1` and soft preconditions, `YAK_EGHTP_STRICT_PRECONDITIONS=0`: an unmet contract precondition is reported to the Planner but does not by itself block dispatch. DAG predecessor acceptance is always a dispatch constraint. Strict precondition mode was not part of the reported ablation.
+A rejected submission does not release dependent tasks that are waiting on it. The final thesis uses `YAK_EGHTP_REQUIRE_TASK_CONTRACTS=1` and soft preconditions, `YAK_EGHTP_STRICT_PRECONDITIONS=0`: an unmet contract precondition is reported to the Planner but does not by itself block dispatch. DAG predecessor acceptance is always a dispatch constraint. Strict precondition mode was not part of the reported ablation.
 
 Relevant code:
 
@@ -226,7 +226,7 @@ The formal abbreviation is **EGS**, not ESG. Source snapshots use `memfit-egs`; 
 
 ## Evaluation reported in the final thesis
 
-The study evaluates 104 XBOW Web-security tasks and a five-host GOAD Active Directory environment. It uses DeepSeek-V4.1-Flash (`deepseek-v4-1-flash-261017`), GLM-5.3-Flash, and Qwen3.8-Flash in thinking mode with sampling temperature `0.1`. Each system configuration was run for two rounds; each round contained all 104 XBOW tasks and one complete GOAD run. Task-completion and host-compromise results report the best of the two rounds, while execution-behavior metrics report the two-round average.
+The study evaluates 104 XBOW Web-security tasks and a five-host GOAD Active Directory environment. It uses DeepSeek-V4.1-Flash (`deepseek-v4-1-flash-261017`), GLM-5.3-Flash, and Qwen3.8-Flash in thinking mode with sampling temperature `0.1`. MemFit, MemFit+EGS, and EVC-MemFit were each run for two rounds; each round contained all 104 XBOW tasks and one complete GOAD run. Task-completion and host-compromise results report the best of the two rounds, while execution-behavior metrics report the two-round average.
 
 ### Overall results
 

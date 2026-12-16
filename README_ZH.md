@@ -155,7 +155,7 @@ EVC-MemFit 保留 MemFit 原有的执行闭环：
 
 ### EGS：带证据来源的结构化渗透状态
 
-EGS 将渗透测试中的观察组织为会话级、可查询的实体与关系。当前实现定义 Host、Service、Vulnerability、Credential、Access 和 Artifact 六类节点，以及 `has_port`、`runs_service`、`has_vulnerability`、`authenticates`、`accesses`、`contains` 等有类型关系。每个节点和关系都必须关联非空的 Evidence 编号集合。
+EGS 将渗透测试中的观察组织为会话级、可查询的实体与关系。它既可用于普通 ReAct 执行，也可用于任务树执行，状态更新不以生成任务树为前提。当前实现定义 Host、Service、Vulnerability、Credential、Access 和 Artifact 六类节点，以及 `has_port`、`runs_service`、`has_vulnerability`、`authenticates`、`accesses`、`contains` 等有类型关系。每个节点和关系都必须关联非空的 Evidence 编号集合。
 
 原始 Evidence 仍是事实来源。工具结果保存后可携带可选的 `state_delta`；系统在锁保护下校验、合并并提交增量，累积已有来源，同时保留失效对象以支持回溯。之后，系统按稳定顺序生成有界有效状态摘要供后续任务使用；完整 Evidence 和状态快照仍可用于核验。
 
@@ -226,7 +226,7 @@ EVC-memfit/
 
 ## 最终论文实验
 
-论文在 104 道 XBOW Web 安全任务和包含 5 台主机的 GOAD Active Directory 环境中进行评估。模型为 DeepSeek-V4.1-Flash（`deepseek-v4-1-flash-261017`）、GLM-5.3-Flash 和 Qwen3.8-Flash，均启用思考模式，采样温度为 `0.1`。每种系统配置独立运行两轮，每轮包含全部 104 道 XBOW 任务和一次完整 GOAD 运行。任务完成数与攻陷主机数报告两轮中的最佳结果，执行行为指标报告两轮均值。
+论文在 104 道 XBOW Web 安全任务和包含 5 台主机的 GOAD Active Directory 环境中进行评估。模型为 DeepSeek-V4.1-Flash（`deepseek-v4-1-flash-261017`）、GLM-5.3-Flash 和 Qwen3.8-Flash，均启用思考模式，采样温度为 `0.1`。MemFit、MemFit+EGS 与 EVC-MemFit 三种配置各独立运行两轮，每轮包含全部 104 道 XBOW 任务和一次完整 GOAD 运行。任务完成数与攻陷主机数报告两轮中的最佳结果，执行行为指标报告两轮均值。
 
 ### 总体结果
 
