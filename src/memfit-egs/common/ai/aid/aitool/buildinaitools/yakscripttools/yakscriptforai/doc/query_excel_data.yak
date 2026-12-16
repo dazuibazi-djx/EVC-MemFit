@@ -1,0 +1,807 @@
+__DESC__ = "Excel 数据查询工具，适用于简单的一次性查询：列选择、行过滤、排序、单维度聚合、分页。性能警告：每次调用都会重新解析整个文件（40MB 文件约需 30 秒）。对于需要 3 次以上查询的多步骤分析，如果数据已通过 ExcelCLI 入库，应优先使用 `excelcli query` 命令通过 SQL 进行批量分析。仅当 ExcelCLI 不可用时，才使用 Python pandas 作为兜底方案。"
+__VERBOSE_NAME__ = "Excel Query"
+__VERBOSE_NAME_ZH__ = "Excel查询"
+__KEYWORDS__ = "excel query,data filter,sort,aggregate,sum,count,avg,group by,xlsx,spreadsheet,data analysis,column select,pagination,excel search,transaction analysis,financial data,excel read,excelcli,query,SQL 分析,excelcli query,数据库查询,批量分析"
+
+__USAGE__ = <<<USAGE_BLOCK
+Excel 数据查询工具 —— 用于 JSON 工具调用的参数说明
+
+对 Excel 数据执行过滤、排序、聚合和分页查询。
+请先使用 read_excel_info 了解数据结构。
+
+## ⚠️ 性能与工具选择指南
+
+每次调用本工具都会从磁盘**重新解析整个 Excel 文件**。
+对于 40MB 的文件，单次解析约需 30 秒。
+
+### ✅ 何时使用本工具（适合）：
+- 一次性的简单查询：快速过滤、查看特定行、验证数据
+- 单维度聚合：一个 group-by + 一个指标
+- 仅需对该文件执行 1-2 次查询
+
+### ❌ 何时不应使用本工具：
+
+#### 场景一：数据已通过 ExcelCLI 入库（数据库分析优先）
+
+如果数据已通过 `excelcli import` 导入到 SQLite 数据库，应优先使用 `excelcli query` 通过 SQL 进行批量分析：
+
+```
+excelcli query "<数据库路径>" --sql "SELECT account_name, COUNT(*) as cnt, SUM(amount) as total FROM bank_transactions GROUP BY account_name" --json
+```
+
+对于一个 SQL 查询即可覆盖多个维度的场景，`excelcli query` 是最高效的方式，无需反复解析 Excel 文件。
+
+#### 场景二：ExcelCLI 不可用或数据未入库（Python pandas 兜底）
+
+仅在 ExcelCLI 不可用、不支持当前文件格式、或数据未入库的情况下，才使用 Python pandas 通过 bash 工具编写分析脚本：
+
+```python
+import pandas as pd, json
+
+df = pd.read_excel('/path/to/data.xlsx')
+results = {}
+
+# 一次读取，批量计算（替代多次 query_excel_data 调用）
+results['total_rows'] = len(df)
+results['by_type_count'] = df.groupby('Type')['Amount'].count().to_dict()
+results['by_type_sum'] = df.groupby('Type')['Amount'].sum().to_dict()
+results['amount_max'] = float(df['Amount'].max())
+results['amount_min'] = float(df['Amount'].min())
+results['amount_mean'] = float(df['Amount'].mean())
+
+print(json.dumps(results, ensure_ascii=False, indent=2, default=str))
+```
+
+Python 方案将文件读取一次（~30s），所有计算在内存中完成（毫秒级）。
+相比多次 query_excel_data 调用（7×30s = 210s），可节省约 180 秒。
+
+### 工具选择优先级总结
+
+| 场景 | 推荐工具 | 说明 |
+|------|---------|------|
+| 1-2 次简单查询 | `query_excel_data` | 单次过滤/聚合，简单直接 |
+| 数据已入库，需批量分析 | `excelcli query` + SQL | 首选方案，无需重复解析文件 |
+| ExcelCLI 不可用 | Python pandas via bash | 兜底方案 |
+
+## 参数说明
+
+必填参数：
+  input           (string)  Excel 文件路径（.xls 或 .xlsx）。
+
+可选参数：
+  sheet           (string)  要查询的工作表名称。省略则使用第一个工作表。
+  columns         (string)  逗号分隔的列名列表。
+                            示例："Name,Amount,Date"
+                            省略则返回所有列。
+  filter          (string)  过滤表达式。支持多个条件以 AND 分隔。
+                            运算符：==, !=, >, <, >=, <=, contains, !contains, startswith, endswith
+                            示例：
+                              "Amount>50000"
+                              "Status==completed"
+                              "Name contains Zhang"
+                              "Amount>10000 AND Type==income"
+                            列名和值会自动去除首尾空格。
+  sort_by         (string)  排序列名。
+  sort_desc       (bool)    降序排序。默认：false。
+  limit           (int)     最大返回行数。默认：50。
+  offset          (int)     跳过的行数（用于分页）。默认：0。
+  group_by        (string)  分组聚合的列名。
+  agg             (string)  聚合函数：count, sum, avg, min, max。
+                            需要设置 group_by。
+  agg_column      (string)  聚合目标列。sum/avg/min/max 必须设置。
+  output_format   (string)  输出格式：table（默认）、csv、json。
+  output          (string)  输出文件路径。省略则打印到标准输出。
+
+示例：
+
+1. 带过滤的基本查询（适合——单次查询）：
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "input": "/path/to/data.xlsx",
+  "filter": "Amount>50000",
+  "sort_by": "Amount",
+  "sort_desc": true,
+  "limit": 20
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "query_excel_data",
+  "directly_call_tool_params": {
+    "input": "/path/to/data.xlsx",
+    "filter": "Amount>50000",
+    "sort_by": "Amount",
+    "sort_desc": true,
+    "limit": 20
+  }
+}
+```
+[[- end -]]
+
+2. 聚合查询（适合——单次聚合）：
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "input": "/path/to/data.xlsx",
+  "group_by": "CounterpartyName",
+  "agg": "sum",
+  "agg_column": "Amount",
+  "sort_desc": true,
+  "limit": 20
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "query_excel_data",
+  "directly_call_tool_params": {
+    "input": "/path/to/data.xlsx",
+    "group_by": "CounterpartyName",
+    "agg": "sum",
+    "agg_column": "Amount",
+    "sort_desc": true,
+    "limit": 20
+  }
+}
+```
+[[- end -]]
+
+3. 不推荐的做法——不要这样做：
+   对同一个大文件反复调用本工具 5 次以上做不同维度的聚合。
+   每次调用都会重新解析文件（~30s/次）。应优先使用 ExcelCLI query（数据已入库时）
+   或 Python pandas 方案（ExcelCLI 不可用时）。
+USAGE_BLOCK
+
+yakit.AutoInitYakit()
+
+inputFile := cli.String("input", cli.setRequired(true), cli.setHelp("Path to Excel file"))
+sheetName := cli.String("sheet", cli.setRequired(false), cli.setHelp("Sheet name to query"))
+columnsStr := cli.String("columns", cli.setRequired(false), cli.setHelp("Comma-separated column names"))
+filterExpr := cli.String("filter", cli.setRequired(false), cli.setHelp("Filter expression"))
+sortBy := cli.String("sort_by", cli.setRequired(false), cli.setHelp("Column to sort by"))
+sortDesc := cli.Bool("sort_desc", cli.setRequired(false), cli.setDefault(false), cli.setHelp("Sort descending"))
+limit := cli.Int("limit", cli.setRequired(false), cli.setDefault(50), cli.setHelp("Max rows to return"))
+offset := cli.Int("offset", cli.setRequired(false), cli.setDefault(0), cli.setHelp("Rows to skip"))
+groupBy := cli.String("group_by", cli.setRequired(false), cli.setHelp("Column to group by"))
+aggFunc := cli.String("agg", cli.setRequired(false), cli.setHelp("Aggregation: count, sum, avg, min, max"))
+aggColumn := cli.String("agg_column", cli.setRequired(false), cli.setHelp("Column to aggregate"))
+outputFormat := cli.String("output_format", cli.setRequired(false), cli.setDefault("table"), cli.setHelp("Output format: table, csv, json"))
+outputFile := cli.String("output", cli.setRequired(false), cli.setHelp("Output file path"))
+
+cli.check()
+
+if !file.IsExisted(inputFile) {
+    yakit.Error("Input file does not exist: %v", inputFile)
+    return
+}
+
+yakit.Info("Parsing Excel file: %v", inputFile)
+
+nodes, err := excel.ParseTableFast(inputFile, 0)
+if err != nil {
+    yakit.Error("Failed to parse Excel file: %v", err)
+    return
+}
+
+classifier := excel.ClassifyNodes(nodes)
+
+if len(classifier.Tables) == 0 {
+    yakit.Error("No table data found in Excel file")
+    return
+}
+
+var targetTable
+targetTable = nil
+if sheetName != "" {
+    for _, table := range classifier.Tables {
+        if table.SheetName == sheetName {
+            targetTable = table
+            break
+        }
+    }
+    if targetTable == nil {
+        yakit.Error("Sheet '%v' not found. Available sheets:", sheetName)
+        for _, table := range classifier.Tables {
+            yakit.Info("  - %v (%v rows)", table.SheetName, len(table.Rows))
+        }
+        return
+    }
+} else {
+    targetTable = classifier.Tables[0]
+}
+
+yakit.Info("Querying sheet: %v (%v rows, %v columns)", targetTable.SheetName, len(targetTable.Rows), len(targetTable.Headers))
+
+headers := targetTable.Headers
+rows := targetTable.Rows
+
+// Build column index map
+colIndex := make(map[string]int)
+colSet := make(map[string]bool)
+for i, h := range headers {
+    colIndex[h] = i
+    colSet[h] = true
+}
+
+colExists = (name) => {
+    for _, h := range headers {
+        if h == name {
+            return true
+        }
+    }
+    return false
+}
+
+// Parse selected columns
+var selectedCols
+selectedCols = []
+if columnsStr != "" {
+    parts := str.Split(columnsStr, ",")
+    for _, p := range parts {
+        p = str.TrimSpace(p)
+        if p != "" {
+            selectedCols = append(selectedCols, p)
+        }
+    }
+} else {
+    selectedCols = headers
+}
+
+for _, col := range selectedCols {
+    if !colExists(col) {
+        yakit.Error("Column '%v' not found. Available columns: %v", col, str.Join(headers, ", "))
+        return
+    }
+}
+
+getCellValue = (row, colName) => {
+    if !colExists(colName) {
+        return ""
+    }
+    idx := colIndex[colName]
+    if idx >= len(row) {
+        return ""
+    }
+    return row[idx]
+}
+
+toNumber = (s) => {
+    s = str.TrimSpace(sprint(s))
+    if s == "" || s == "NaN" || s == "nan" {
+        return 0.0, false
+    }
+    s = str.ReplaceAll(s, ",", "")
+    if !str.MatchAllOfRegexp(s, `^-?\d+\.?\d*$`) {
+        return 0.0, false
+    }
+    return parseFloat(s), true
+}
+
+// Parse and apply filter
+parseCondition = (condStr) => {
+    condStr = str.TrimSpace(condStr)
+    operators := [">=", "<=", "!=", "==", ">", "<", " contains ", " !contains ", " startswith ", " endswith "]
+    for _, op := range operators {
+        opTrimmed := str.TrimSpace(op)
+        idx := str.Index(condStr, op)
+        if idx >= 0 {
+            colName := str.TrimSpace(condStr[:idx])
+            value := str.TrimSpace(condStr[idx + len(op):])
+            return colName, opTrimmed, value
+        }
+    }
+    return "", "", ""
+}
+
+matchRow = (row, conditions) => {
+    for _, cond := range conditions {
+        colName := cond["col"]
+        op := cond["op"]
+        expected := cond["val"]
+
+        actual := getCellValue(row, colName)
+        actual = str.TrimSpace(actual)
+
+        switch op {
+        case "==":
+            if actual != expected {
+                return false
+            }
+        case "!=":
+            if actual == expected {
+                return false
+            }
+        case ">":
+            numA, okA := toNumber(actual)
+            numE, okE := toNumber(expected)
+            if !okA || !okE || numA <= numE {
+                return false
+            }
+        case "<":
+            numA, okA := toNumber(actual)
+            numE, okE := toNumber(expected)
+            if !okA || !okE || numA >= numE {
+                return false
+            }
+        case ">=":
+            numA, okA := toNumber(actual)
+            numE, okE := toNumber(expected)
+            if !okA || !okE || numA < numE {
+                return false
+            }
+        case "<=":
+            numA, okA := toNumber(actual)
+            numE, okE := toNumber(expected)
+            if !okA || !okE || numA > numE {
+                return false
+            }
+        case "contains":
+            if !str.Contains(actual, expected) {
+                return false
+            }
+        case "!contains":
+            if str.Contains(actual, expected) {
+                return false
+            }
+        case "startswith":
+            if !str.HasPrefix(actual, expected) {
+                return false
+            }
+        case "endswith":
+            if !str.HasSuffix(actual, expected) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+var conditions
+conditions = []
+if filterExpr != "" {
+    parts := str.SplitN(filterExpr, " AND ", -1)
+    for _, part := range parts {
+        part = str.TrimSpace(part)
+        if part == "" {
+            continue
+        }
+        colName, op, val := parseCondition(part)
+        if colName == "" {
+            yakit.Error("Invalid filter condition: '%v'", part)
+            return
+        }
+        if !colExists(colName) {
+            yakit.Error("Filter column '%v' not found. Available: %v", colName, str.Join(headers, ", "))
+            return
+        }
+        conditions = append(conditions, {"col": colName, "op": op, "val": val})
+    }
+}
+
+var filteredRows
+filteredRows = []
+for _, row := range rows {
+    if len(conditions) > 0 {
+        if !matchRow(row, conditions) {
+            continue
+        }
+    }
+    filteredRows = append(filteredRows, row)
+}
+
+yakit.Info("Rows after filter: %v (from %v)", len(filteredRows), len(rows))
+
+// Aggregation mode
+if groupBy != "" {
+    if !colExists(groupBy) {
+        yakit.Error("Group-by column '%v' not found. Available: %v", groupBy, str.Join(headers, ", "))
+        return
+    }
+
+    if aggFunc == "" {
+        aggFunc = "count"
+    }
+
+    aggFunc = str.ToLower(aggFunc)
+    validAggs := ["count", "sum", "avg", "min", "max"]
+    isValid := false
+    for _, v := range validAggs {
+        if v == aggFunc {
+            isValid = true
+            break
+        }
+    }
+    if !isValid {
+        yakit.Error("Invalid aggregation: '%v'. Supported: count, sum, avg, min, max", aggFunc)
+        return
+    }
+
+    if aggFunc != "count" && aggColumn == "" {
+        yakit.Error("agg_column is required for %v aggregation", aggFunc)
+        return
+    }
+
+    if aggColumn != "" {
+        if !colExists(aggColumn) {
+            yakit.Error("Aggregation column '%v' not found", aggColumn)
+            return
+        }
+    }
+
+    groups := make(map[string]var)
+    groupOrder := []
+    for _, row := range filteredRows {
+        key := getCellValue(row, groupBy)
+        found := false
+        for _, k := range groupOrder {
+            if k == key {
+                found = true
+                break
+            }
+        }
+        if !found {
+            groups[key] = []
+            groupOrder = append(groupOrder, key)
+        }
+        groups[key] = append(groups[key], row)
+    }
+
+    var aggResults
+    aggResults = []
+    for _, key := range groupOrder {
+        groupRows := groups[key]
+        result := {"Key": key, "Value": 0.0, "Count": len(groupRows)}
+
+        switch aggFunc {
+        case "count":
+            result["Value"] = float64(len(groupRows))
+        case "sum":
+            total := 0.0
+            for _, r := range groupRows {
+                v := getCellValue(r, aggColumn)
+                n, ok := toNumber(v)
+                if ok {
+                    total = total + n
+                }
+            }
+            result["Value"] = total
+        case "avg":
+            total := 0.0
+            cnt := 0
+            for _, r := range groupRows {
+                v := getCellValue(r, aggColumn)
+                n, ok := toNumber(v)
+                if ok {
+                    total = total + n
+                    cnt++
+                }
+            }
+            if cnt > 0 {
+                result["Value"] = total / float64(cnt)
+            }
+        case "min":
+            first := true
+            minVal := 0.0
+            for _, r := range groupRows {
+                v := getCellValue(r, aggColumn)
+                n, ok := toNumber(v)
+                if ok {
+                    if first || n < minVal {
+                        minVal = n
+                        first = false
+                    }
+                }
+            }
+            result["Value"] = minVal
+        case "max":
+            first := true
+            maxVal := 0.0
+            for _, r := range groupRows {
+                v := getCellValue(r, aggColumn)
+                n, ok := toNumber(v)
+                if ok {
+                    if first || n > maxVal {
+                        maxVal = n
+                        first = false
+                    }
+                }
+            }
+            result["Value"] = maxVal
+        }
+
+        aggResults = append(aggResults, result)
+    }
+
+    if sortBy == "" || sortBy == groupBy {
+        for i := 0; i < len(aggResults); i++ {
+            for j := i + 1; j < len(aggResults); j++ {
+                shouldSwap := false
+                if sortDesc {
+                    shouldSwap = aggResults[j]["Value"] > aggResults[i]["Value"]
+                } else {
+                    shouldSwap = aggResults[j]["Value"] < aggResults[i]["Value"]
+                }
+                if shouldSwap {
+                    tmp := aggResults[i]
+                    aggResults[i] = aggResults[j]
+                    aggResults[j] = tmp
+                }
+            }
+        }
+    }
+
+    endIdx := len(aggResults)
+    if offset > 0 && offset < endIdx {
+        aggResults = aggResults[offset:]
+    }
+    if limit > 0 && limit < len(aggResults) {
+        aggResults = aggResults[:limit]
+    }
+
+    var resultBuf
+    resultBuf = ""
+    aggLabel := aggFunc
+    if aggColumn != "" {
+        aggLabel = sprintf("%v(%v)", aggFunc, aggColumn)
+    }
+
+    if outputFormat == "csv" {
+        resultBuf = sprintf("%v,%v,count\n", groupBy, aggLabel)
+        for _, r := range aggResults {
+            resultBuf = resultBuf + sprintf("%v,%v,%v\n", r["Key"], r["Value"], r["Count"])
+        }
+    } else if outputFormat == "json" {
+        resultBuf = "[\n"
+        for i, r := range aggResults {
+            comma := ","
+            if i == len(aggResults) - 1 {
+                comma = ""
+            }
+            resultBuf = resultBuf + sprintf("  {\"group\": \"%v\", \"value\": %v, \"count\": %v}%v\n", r["Key"], r["Value"], r["Count"], comma)
+        }
+        resultBuf = resultBuf + "]\n"
+    } else {
+        resultBuf = sprintf("Aggregation: %v grouped by %v\n", aggLabel, groupBy)
+        resultBuf = resultBuf + sprintf("Total groups: %v\n\n", len(aggResults))
+        resultBuf = resultBuf + sprintf("%-40s | %20s | %10s\n", groupBy, aggLabel, "count")
+        resultBuf = resultBuf + sprintf("%v\n", str.Repeat("-", 76))
+        for _, r := range aggResults {
+            key := sprint(r["Key"])
+            if len(key) > 40 {
+                key = key[:37] + "..."
+            }
+            resultBuf = resultBuf + sprintf("%-40s | %20.2f | %10v\n", key, r["Value"], r["Count"])
+        }
+    }
+
+    if outputFile != "" {
+        dir := file.GetDirPath(outputFile)
+        if dir != "" && !file.IsExisted(dir) {
+            file.MkdirAll(dir)
+        }
+        file.Save(outputFile, resultBuf)
+        yakit.Info("Aggregation results saved to: %v", outputFile)
+    } else {
+        yakit.Info(resultBuf)
+    }
+
+    yakit.Info("Aggregation query completed: %v groups", len(aggResults))
+    return
+}
+
+// Sort
+if sortBy != "" {
+    if !colExists(sortBy) {
+        yakit.Error("Sort column '%v' not found", sortBy)
+        return
+    }
+    sortColIdx := colIndex[sortBy]
+
+    for i := 0; i < len(filteredRows); i++ {
+        for j := i + 1; j < len(filteredRows); j++ {
+            valI := ""
+            valJ := ""
+            if sortColIdx < len(filteredRows[i]) {
+                valI = filteredRows[i][sortColIdx]
+            }
+            if sortColIdx < len(filteredRows[j]) {
+                valJ = filteredRows[j][sortColIdx]
+            }
+
+            numI, okI := toNumber(valI)
+            numJ, okJ := toNumber(valJ)
+
+            shouldSwap := false
+            if okI && okJ {
+                if sortDesc {
+                    shouldSwap = numJ > numI
+                } else {
+                    shouldSwap = numJ < numI
+                }
+            } else {
+                if sortDesc {
+                    shouldSwap = valJ > valI
+                } else {
+                    shouldSwap = valJ < valI
+                }
+            }
+
+            if shouldSwap {
+                tmp := filteredRows[i]
+                filteredRows[i] = filteredRows[j]
+                filteredRows[j] = tmp
+            }
+        }
+    }
+}
+
+// Pagination
+totalFiltered := len(filteredRows)
+if offset > 0 && offset < len(filteredRows) {
+    filteredRows = filteredRows[offset:]
+}
+if limit > 0 && limit < len(filteredRows) {
+    filteredRows = filteredRows[:limit]
+}
+
+// Output
+var resultBuf
+resultBuf = ""
+
+if outputFormat == "csv" {
+    selectedHeaders := []
+    for _, col := range selectedCols {
+        selectedHeaders = append(selectedHeaders, col)
+    }
+    resultBuf = str.Join(selectedHeaders, ",") + "\n"
+    for _, row := range filteredRows {
+        vals := []
+        for _, col := range selectedCols {
+            v := getCellValue(row, col)
+            v = str.ReplaceAll(v, "\"", "\"\"")
+            if str.Contains(v, ",") || str.Contains(v, "\"") || str.Contains(v, "\n") {
+                v = "\"" + v + "\""
+            }
+            vals = append(vals, v)
+        }
+        resultBuf = resultBuf + str.Join(vals, ",") + "\n"
+    }
+} else if outputFormat == "json" {
+    resultBuf = "[\n"
+    for i, row := range filteredRows {
+        comma := ","
+        if i == len(filteredRows) - 1 {
+            comma = ""
+        }
+        resultBuf = resultBuf + "  {"
+        for j, col := range selectedCols {
+            v := getCellValue(row, col)
+            v = str.ReplaceAll(v, "\\", "\\\\")
+            v = str.ReplaceAll(v, "\"", "\\\"")
+            sep := ""
+            if j > 0 {
+                sep = ", "
+            }
+            resultBuf = resultBuf + sprintf("%v\"%v\": \"%v\"", sep, col, v)
+        }
+        resultBuf = resultBuf + sprintf("}%v\n", comma)
+    }
+    resultBuf = resultBuf + "]\n"
+} else {
+    resultBuf = sprintf("Sheet: %v | Total: %v | Showing: %v (offset %v, limit %v)\n",
+        targetTable.SheetName, totalFiltered, len(filteredRows), offset, limit)
+    if filterExpr != "" {
+        resultBuf = resultBuf + sprintf("Filter: %v\n", filterExpr)
+    }
+    if sortBy != "" {
+        dir := "ASC"
+        if sortDesc {
+            dir = "DESC"
+        }
+        resultBuf = resultBuf + sprintf("Sort: %v %v\n", sortBy, dir)
+    }
+    resultBuf = resultBuf + "\n"
+
+    padRight = (s, width) => {
+        s = sprint(s)
+        for len(s) < width {
+            s = s + " "
+        }
+        return s
+    }
+
+    colWidths := make(map[string]int)
+    for _, col := range selectedCols {
+        w := len(col)
+        if w < 6 {
+            w = 6
+        }
+        if w > 30 {
+            w = 30
+        }
+        colWidths[col] = w
+    }
+
+    headerLine := "| "
+    sepLine := "| "
+    for _, col := range selectedCols {
+        w := colWidths[col]
+        displayH := col
+        if len(displayH) > w {
+            displayH = displayH[:w-3] + "..."
+        }
+        headerLine = headerLine + padRight(displayH, w) + " | "
+        sepLine = sepLine + str.Repeat("-", w) + " | "
+    }
+    resultBuf = resultBuf + headerLine + "\n"
+    resultBuf = resultBuf + sepLine + "\n"
+
+    for _, row := range filteredRows {
+        rowLine := "| "
+        for _, col := range selectedCols {
+            w := colWidths[col]
+            v := getCellValue(row, col)
+            v = str.ReplaceAll(v, "\n", " ")
+            if len(v) > w {
+                v = v[:w-3] + "..."
+            }
+            rowLine = rowLine + padRight(v, w) + " | "
+        }
+        resultBuf = resultBuf + rowLine + "\n"
+    }
+}
+
+if outputFile != "" {
+    dir := file.GetDirPath(outputFile)
+    if dir != "" && !file.IsExisted(dir) {
+        file.MkdirAll(dir)
+    }
+    err := file.Save(outputFile, resultBuf)
+    if err != nil {
+        yakit.Error("Failed to save output: %v", err)
+        return
+    }
+    yakit.Info("Query results saved to: %v", outputFile)
+    outInfo, outErr = file.Stat(outputFile)
+    if outErr == nil {
+        yakit.File(outputFile, yakit.fileWriteAction(outInfo.Size(), "extract", "excel query results"))
+    }
+} else {
+    yakit.Info(resultBuf)
+}
+
+totalDataRows := len(rows)
+if targetTable.Metadata != nil {
+    v := targetTable.Metadata["total_data_rows"]
+    if v != "" {
+        totalDataRows = parseInt(v)
+    }
+}
+
+baseName = file.GetBase(inputFile)
+baseName = str.ReplaceAll(baseName, ".xlsx", "")
+baseName = str.ReplaceAll(baseName, ".xls", "")
+cacheHint = sprintf("/tmp/%v_cache.csv", baseName)
+
+if totalDataRows > 500 {
+    yakit.Info("Query completed: %v rows returned (source: %v total data rows)", len(filteredRows), totalDataRows)
+    yakit.Info("[PERFORMANCE NOTICE] This file has %v rows. Each query_excel_data call re-parses the entire file from disk (~30s for large files).", totalDataRows)
+    yakit.Info("  If you need additional statistics, DO NOT call this tool again.")
+    yakit.Info("  Option A (PREFERRED if data was imported via ExcelCLI): Use `excelcli query` with SQL for batch analysis.")
+    yakit.Info("    Example: excelcli query \"<db_path>\" --sql \"SELECT ... FROM bank_transactions GROUP BY ...\" --json")
+    yakit.Info("  Option B (FALLBACK): Use Python pandas via bash to read file once and compute all metrics.")
+    yakit.Info("[CACHING TIP] Check if a CSV cache exists at: %v", cacheHint)
+    yakit.Info("  If it exists, use pd.read_csv('%v') in your Python script (~1s vs ~30s for Excel).", cacheHint)
+    yakit.Info("  If not, create one: df = pd.read_excel('%v'); df.to_csv('%v', index=False)", inputFile, cacheHint)
+    yakit.Info("  Schema reference: /tmp/%v_schema.txt (saved by read_excel_info)", baseName)
+} else {
+    yakit.Info("Query completed: %v rows returned", len(filteredRows))
+}

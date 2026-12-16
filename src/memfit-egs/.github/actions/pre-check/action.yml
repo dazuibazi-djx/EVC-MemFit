@@ -1,0 +1,131 @@
+name: 'Pre-Check Action'
+description: 'Checks failed/skip labels and commit success status. Outputs should_run_tests flag.'
+
+inputs:
+  failed-labels:
+    description: 'Labels that cause immediate failure, comma-separated'
+    required: false 
+    default: ''
+  skip-labels:
+    description: 'Labels that skip tests but do not fail, comma-separated'
+    required: false
+    default: ''
+  cache-key-prefix:
+    description: 'Suite context name used for the commit status'
+    required: true
+  ignore-success-status:
+    description: 'Run again after an explicit rerun, while still enforcing labels'
+    default: 'false'
+
+outputs:
+  should_run_tests:
+    description: 'Whether to run tests (true/false)'
+    value: ${{ steps.final_check.outputs.should_run_tests }}
+
+runs:
+  using: 'composite'
+  steps:
+    # Step 1: Check Failed Labels - Fail immediately if detected
+    - name: 'Check Failed Labels'
+      id: check_failed
+      shell: bash
+      run: |
+        labels="${{ join(github.event.pull_request.labels.*.name, ',') }}"
+        labels_lower=$(echo "$labels" | tr '[:upper:]' '[:lower:]')
+        failed_labels="${{ inputs.failed-labels }}"
+        
+        echo "PR Labels: $labels"
+        
+        if [ -z "$failed_labels" ]; then
+          echo "No failed-labels configured, skipping check"
+          exit 0
+        fi
+        
+        # Check for failed label indicators
+        IFS=',' read -ra LABEL_ARRAY <<< "$failed_labels"
+        for failed_label in "${LABEL_ARRAY[@]}"; do
+          # Trim whitespace
+          failed_label=$(echo "$failed_label" | xargs)
+          if [[ "$labels_lower" == *"$failed_label"* ]]; then
+            echo "::error::Found failed-label: $failed_label. Failing CI."
+            echo "::error::Please remove this label when ready."
+            exit 1
+          fi
+        done
+        
+        echo "No failed-labels found"
+
+    # Step 2: Check Skip Labels - Skip tests but don't fail
+    - name: 'Check Skip Labels'
+      id: check_skip
+      shell: bash
+      run: |
+        labels="${{ join(github.event.pull_request.labels.*.name, ',') }}"
+        labels_lower=$(echo "$labels" | tr '[:upper:]' '[:lower:]')
+        skip_labels="${{ inputs.skip-labels }}"
+        
+        if [ -z "$skip_labels" ]; then
+          echo "No skip-labels configured"
+          echo "should_skip=false" >> $GITHUB_OUTPUT
+          exit 0
+        fi
+        
+        # Check for skip label indicators
+        IFS=',' read -ra LABEL_ARRAY <<< "$skip_labels"
+        for skip_label in "${LABEL_ARRAY[@]}"; do
+          # Trim whitespace
+          skip_label=$(echo "$skip_label" | xargs)
+          if [[ "$labels_lower" == *"$skip_label"* ]]; then
+            echo "Found skip-label: $skip_label. Skipping tests."
+            echo "should_skip=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+        done
+        
+        echo "No skip-labels found"
+        echo "should_skip=false" >> $GITHUB_OUTPUT
+
+    # Step 3: Check Commit Success Status (only if not skipping)
+    - name: 'Check Commit Success Status'
+      id: check_status
+      if: steps.check_skip.outputs.should_skip != 'true' && inputs.ignore-success-status != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        SHA="${{ github.event.pull_request.head.sha || github.sha }}"
+        CONTEXT="${{ inputs.cache-key-prefix }}"
+        STATE=""
+        STATE=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/status" \
+          --jq ".statuses[] | select(.context == \"$CONTEXT\" and .state == \"success\") | .state" \
+          2>/dev/null | head -1) || STATE=""
+        if [ -n "$STATE" ]; then
+          echo "commit status $CONTEXT=$STATE found for $SHA, skipping tests"
+          echo "status_hit=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "no success commit status for $CONTEXT on $SHA, will run tests"
+          echo "status_hit=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    # Step 4: Determine if tests should run
+    - name: 'Determine Test Execution'
+      id: final_check
+      shell: bash
+      run: |
+        SHOULD_SKIP="${{ steps.check_skip.outputs.should_skip }}"
+        
+        # If skip label found, don't run tests
+        if [[ "$SHOULD_SKIP" == "true" ]]; then
+          echo "Skip label detected, skipping tests"
+          echo "should_run_tests=false" >> $GITHUB_OUTPUT
+          exit 0
+        fi
+        
+        # Check if this commit already passed this suite
+        if [[ "${{ steps.check_status.outputs.status_hit }}" == "true" ]]; then
+          echo "Commit status found, skipping tests"
+          echo "should_run_tests=false" >> $GITHUB_OUTPUT
+        else
+          echo "No success commit status, will run tests"
+          echo "should_run_tests=true" >> $GITHUB_OUTPUT
+        fi

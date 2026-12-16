@@ -1,0 +1,144 @@
+package ssadb
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/yaklang/gorm"
+	"github.com/yaklang/yaklang/common/utils"
+	"github.com/yaklang/yaklang/common/utils/memedit"
+)
+
+// irOffsetBatchChunk bounds rows per CreateInBatches call under SQLite's
+// MAX_VARIABLE_NUMBER=250000 ceiling; 1000 rows is safe for the IrOffset model
+// and reduces the number of INSERT statements per flush.
+const irOffsetBatchChunk = 1000
+
+// ErrSourceRangeAbsent means the instruction or offset has no source file.
+var ErrSourceRangeAbsent = errors.New("source range is absent")
+
+type IrOffset struct {
+	Model
+
+	ProgramName string `json:"program_name"`
+	// offset
+	FileHash    string `json:"file_hash" gorm:"index"`
+	StartOffset int64  `json:"start_offset"`
+	EndOffset   int64  `json:"end_offset"`
+	//variable
+	VariableName string `json:"variable_name"` // this id set when have variable
+	// value
+	ValueID int64 `json:"value_id"` // this id will set
+}
+
+func (*IrOffset) TableName() string {
+	return TableIrOffsets
+}
+
+func CreateOffset(rng *memedit.Range, projectName string) *IrOffset {
+	ret := &IrOffset{}
+	ret.FileHash = rng.GetEditor().GetIrSourceHash()
+	ret.ProgramName = projectName
+	ret.StartOffset = int64(rng.GetStartOffset())
+	ret.EndOffset = int64(rng.GetEndOffset())
+	ret.VariableName = ""
+	ret.ValueID = -1
+	return ret
+}
+func SaveIrOffset(db *gorm.DB, idx *IrOffset) {
+	// db.Save(idx)
+	_ = db.Save(idx).Error
+}
+
+// SaveIrOffsetBatch issues chunked batched INSERTs for a batch of offsets.
+// A UNIQUE INDEX (ux_ir_offsets_program_value_file_range) prevents duplicate
+// rows. The in-memory offsetSaved dedup map should prevent duplicates from
+// reaching this point; if one slips through, the DB UNIQUE constraint returns
+// an error that propagates to Barrier/SaveToDatabase. We do NOT use
+// INSERT OR IGNORE — silent swallowing of duplicates masks bugs.
+// Recompile deletes the program's rows first (ssadb.DeleteProgramIrCode).
+func SaveIrOffsetBatch(db *gorm.DB, items []*IrOffset) error {
+	if db == nil || len(items) == 0 {
+		return nil
+	}
+	if err := db.CreateInBatches(items, irOffsetBatchChunk).Error; err != nil {
+		return err
+	}
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		program := strings.TrimSpace(item.ProgramName)
+		if program == "" {
+			continue
+		}
+		if _, ok := seen[program]; ok {
+			continue
+		}
+		seen[program] = struct{}{}
+		invalidateOffsetCache(program)
+	}
+	return nil
+}
+
+func GetOffsetByVariable(name string, valueID int64, programName string) []*IrOffset {
+	if rows, ok := cachedOffsetsByVariable(programName, name, valueID); ok {
+		return rows
+	}
+	db := GetDB()
+	offsets, err := nativeGetOffsetsByVariable(db, name, valueID, programName)
+	if err == nil {
+		return offsets
+	}
+	if nativeContextErr(err) {
+		// A timed-out read must not restart as an unbounded GORM query.
+		return nil
+	}
+	// Native queries use a fixed column list. Retain the former reader for
+	// legacy schemas/drivers that cannot satisfy it, as with native IR reads.
+	var ir []*IrOffset
+	query := db.Model(&IrOffset{}).Where("variable_name = ? and value_id = ?", name, valueID)
+	if p := strings.TrimSpace(programName); p != "" {
+		query = query.Where("program_name = ?", p)
+	}
+	if err := query.Find(&ir).Error; err != nil {
+		return nil
+	}
+	return ir
+}
+
+func GetValueBeforeEndOffset(DB *gorm.DB, rng *memedit.Range) (int64, error) {
+	// get the last ir code before the end offset, and the source code hash must be the same
+	hash := rng.GetEditor().GetIrSourceHash()
+	db := DB.Model(&IrOffset{})
+	db = db.Where("end_offset <= ? and  file_hash = ?", rng.GetEndOffset(), hash)
+	var ir IrOffset
+	if err := db.Order("end_offset desc").First(&ir).Error; err != nil {
+		return -1, err
+	}
+	return int64(ir.ValueID), nil
+}
+
+func (r *IrOffset) GetStartAndEndPositions() (*memedit.MemEditor, *memedit.Position, *memedit.Position, error) {
+	if r == nil || strings.TrimSpace(r.FileHash) == "" {
+		return nil, nil, nil, ErrSourceRangeAbsent
+	}
+
+	editor, err := GetEditorByHash(r.FileHash)
+	if err != nil {
+		return nil, nil, nil, utils.Errorf("GetStartAndEndPositions failed: %v", err)
+	}
+	start, startErr := editor.GetSourceBoundaryPosition(int(r.StartOffset))
+	if startErr != nil {
+		return nil, nil, nil, utils.Errorf("GetStartAndEndPositions start: %v", startErr)
+	}
+	end, endErr := editor.GetSourceBoundaryPosition(int(r.EndOffset))
+	if endErr != nil {
+		return nil, nil, nil, utils.Errorf("GetStartAndEndPositions end: %v", endErr)
+	}
+	if start == nil || end == nil {
+		return nil, nil, nil, ErrSourceRangeAbsent
+	}
+	return editor, start, end, nil
+}

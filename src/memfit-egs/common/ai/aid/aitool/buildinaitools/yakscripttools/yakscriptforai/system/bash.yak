@@ -1,0 +1,612 @@
+__DESC__ = "用于在工具运行主机执行命令：Linux/macOS 默认将命令写入本地临时脚本并以 bash --login 调用，Windows 默认优先以相同方式调用可用的 Bash、否则通过 PowerShell -File 运行临时脚本、再否则由 cmd.exe /d /s /c 直接执行（可用 shell 参数指定）；子进程继承工具进程的环境变量，Bash 登录配置可能进一步修改 PATH 等变量，执行后清理临时脚本并返回输出、退出码和超时状态。"
+__VERBOSE_NAME__ = "Shell Executor"
+__VERBOSE_NAME_ZH__ = "Shell执行"
+__KEYWORDS__ = "shell command,shell script,bash,cmd,powershell,命令执行,终端命令,Shell脚本,系统诊断,超时控制"
+
+__USAGE__ = <<<USAGE_BLOCK
+[[- if .FunctionCallMode -]]必填 `command`：命令或脚本文本；多行内容放在 JSON 字符串中，用 `\n` 表示换行。
+[[- else -]]必填 `command`：单行命令直接写入 JSON 参数；较长或多行脚本使用当前 nonce 对应的 AITAG。
+[[- end -]]
+**每次调用都明确设置退出码**：使用 `accepted-exit-codes` 指定预期的退出码（逗号分隔字符串），并在调用前识别正常情况下可能出现的非零码。例如 `rg` 查无匹配返回 1，可填 `"0,1"`；不要接受未知故障码。默认值是 `"0"`，兼容旧名 `accepted_exit_codes`；该参数只影响 `RESULT.exit_code_accepted`，不改变实际退出码。
+可选 `timeout`：执行上限，单位为秒，默认 60；按任务耗时设置，避免无限运行的命令。
+可选 `shell`：bash、cmd 或 powershell；默认自动选择。bash 以登录 shell 运行，不自动启用 `set -e` 或 `pipefail`；需要让前序命令或管道失败终止脚本时，请自行启用。
+执行原则：较长脚本在关键步骤适量用 `echo`/`printf`（Python 脚本用 `print`）输出阶段、处理对象和必要的中间结果，便于根据输出快速定位并修改问题；不要打印脚本全文、敏感值或大量重复日志。
+判断执行结果请查看 `RESULT.timed_out`、`process_completed`、`exit_code_available`、`exit_code_accepted` 和 `termination_reason`。工具调用成功不等于命令成功；超时可能没有可用退出码。
+执行完整脚本时，推荐从工作区提示读取 `AI Artifacts dir` 的实际绝对路径，先写入该目录，再 `chmod +x` 并执行；简单固定文本可用 `echo`，多行或含转义的脚本用 `printf '%s\n'`，并正确引用路径。工具内部自动生成的临时包装脚本会在调用结束时删除，不作为交付物。
+
+典型调用案例：
+
+执行简单命令：
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "command": "pwd",
+  "timeout": 10,
+  "accepted-exit-codes": "0"
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "bash",
+  "directly_call_tool_params": {
+    "command": "pwd",
+    "timeout": 10,
+    "accepted-exit-codes": "0"
+  }
+}
+```
+[[- end -]]
+
+[[- if .FunctionCallMode -]]
+在 Linux/macOS 上写入并执行较长的 Bash 脚本；把下方占位符换成工作区给出的真实 `AI Artifacts dir` 路径，脚本留在该目录。`rg` 查无匹配时脚本明确返回 1，因此预先接受退出码 1（其他错误码仍不接受）；Windows Bash 须按其路径格式调整：
+arguments 示例：
+```json
+{
+  "shell": "bash",
+  "timeout": 30,
+  "accepted-exit-codes": "0,1",
+  "command": "set -euo pipefail\nartifacts_dir='<AI Artifacts dir 的实际绝对路径>'\nmkdir -p \"$artifacts_dir\"\nscript=\"$artifacts_dir/check_todos.sh\"\nprintf '%s\\n' '#!/usr/bin/env bash' 'set -euo pipefail' 'if rg -n --glob \"*.go\" \"TODO|FIXME\" .; then exit 0; else exit $?; fi' > \"$script\"\nchmod +x \"$script\"\nprintf '检查 Go 文件中的 TODO/FIXME...\\n'\n\"$script\""
+}
+```
+[[- else -]]
+在 Linux/macOS 上写入并执行较长的 Bash 脚本；把下方占位符换成工作区给出的真实 `AI Artifacts dir` 路径，脚本留在该目录。`rg` 查无匹配时脚本明确返回 1，因此预先接受退出码 1（其他错误码仍不接受）；Windows Bash 须按其路径格式调整：
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "bash",
+  "directly_call_tool_params": {
+    "shell": "bash",
+    "timeout": 30,
+    "accepted-exit-codes": "0,1"
+  }
+}
+```
+将下方 `{NONCE}` 替换为本次调用的 nonce：
+<|TOOL_PARAM_command_{NONCE}|>
+set -euo pipefail
+artifacts_dir='<AI Artifacts dir 的实际绝对路径>'
+mkdir -p "$artifacts_dir"
+script="$artifacts_dir/check_todos.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' 'if rg -n --glob "*.go" "TODO|FIXME" .; then exit 0; else exit $?; fi' > "$script"
+chmod +x "$script"
+printf '检查 Go 文件中的 TODO/FIXME...\n'
+"$script"
+<|TOOL_PARAM_command_END_{NONCE}|>
+[[- end -]]
+USAGE_BLOCK
+
+yakit.AutoInitYakit()
+
+// 解析命令行参数：超时时间、shell类型和要执行的命令
+timeoutSeconds := cli.Int("timeout", cli.setRequired(false), cli.setHelp("the timeout seconds for the shell command, default 60. Commands exceeding this timeout will be killed. Set a reasonable value to avoid hanging. IMPORTANT: Avoid indefinite commands like 'tail -f', 'ping' without -c, 'watch', etc."), cli.setDefault(60))
+shellType := cli.String("shell", cli.setRequired(false), cli.setHelp("shell type: bash, cmd, powershell. Auto-detect if not specified (linux/mac: bash, windows: bash if available, otherwise powershell/cmd)"), cli.setDefault(""))
+command := cli.String("command", cli.setRequired(true), cli.setHelp("the shell command you want to execute. IMPORTANT: Avoid commands that run indefinitely (e.g., tail -f, ping without -c, watch). For potentially long-running commands, use timeout wrapper or add limits."))
+acceptedExitCodesRaw := cli.String("accepted-exit-codes", cli.setRequired(false), cli.setDefault("0"), cli.setHelp("comma-separated accepted process exit codes; default 0, for example 0,1"))
+acceptedExitCodesCompat := cli.String("accepted_exit_codes", cli.setRequired(false), cli.setDefault(""), cli.setHelp("deprecated underscore alias; must still be a comma-separated string, prefer accepted-exit-codes"))
+
+cli.check()
+
+// Declaring the observed underscore spelling makes a wrong array value fail
+// schema validation instead of being silently ignored. A valid string remains
+// compatible without changing the canonical parameter or its default.
+if acceptedExitCodesCompat != "" {
+    if acceptedExitCodesRaw == "0" {
+        acceptedExitCodesRaw = acceptedExitCodesCompat
+    } else {
+        yakit.Info("Ignoring deprecated accepted_exit_codes because accepted-exit-codes is also set")
+    }
+}
+
+acceptedExitCodes = []
+acceptedExitCodeSet = {}
+for _, rawCode := range str.Split(acceptedExitCodesRaw, ",") {
+    codeText = str.TrimSpace(rawCode)
+    if codeText == "" {
+        continue
+    }
+    if !str.MatchAllOfRegexp(codeText, `^-?\d+$`) {
+        yakit.Info("Ignoring invalid accepted exit code: %v", codeText)
+        continue
+    }
+    code = parseInt(codeText)
+    normalizedCodeText = sprint(code)
+    if !acceptedExitCodeSet[normalizedCodeText] {
+        acceptedExitCodeSet[normalizedCodeText] = true
+        acceptedExitCodes = append(acceptedExitCodes, code)
+    }
+}
+if len(acceptedExitCodes) == 0 {
+    acceptedExitCodes = [0]
+    acceptedExitCodeSet["0"] = true
+}
+
+// RESULT is the semantic channel consumed by the AI tool host. Log messages
+// remain observations and must not be interpreted as the process outcome.
+RESULT = {
+    "shell": shellType,
+    "process_started": false,
+    "process_completed": false,
+    "timed_out": false,
+    "exit_code": nil,
+    "exit_code_available": false,
+    "accepted_exit_codes": acceptedExitCodes,
+    "exit_code_accepted": false,
+    "duration_ms": 0,
+    "termination_reason": "not_started",
+}
+
+setProcessResultError = (reason, message)=>{
+    RESULT["shell"] = shellType
+    RESULT["termination_reason"] = reason
+    RESULT["process_error"] = sprint(message)
+}
+
+// 获取操作系统类型
+osType = os.OS
+shellType = str.ToLower(str.TrimSpace(shellType))
+
+// exec.CommandContext in Yak accepts a single command line and splits it with shlex.
+// Quote every dynamic argument so paths with spaces and user commands stay intact.
+quoteForExec = (s)=>{
+    if s == "" {
+        return "''"
+    }
+    return "'" + str.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+commandRuns = (cmdline)=>{
+    probeCtx, probeCancel := context.WithTimeout(context.Background(), time.ParseDuration("3s")~)
+    defer probeCancel()
+
+    probeCmd, probeErr := exec.CommandContext(probeCtx, cmdline)
+    if probeErr != nil {
+        return false
+    }
+
+    probeErr = probeCmd.Run()
+    return probeErr == nil
+}
+
+detectBashPath = ()=>{
+    candidates := []
+
+    if osType != "windows" && commandRuns("bash --version") {
+        return "bash"
+    }
+
+    if osType == "windows" {
+        programFiles := os.Getenv("ProgramFiles")
+        programFilesX86 := os.Getenv("ProgramFiles(x86)")
+        localAppData := os.Getenv("LOCALAPPDATA")
+        userProfile := os.Getenv("USERPROFILE")
+
+        if programFiles != "" {
+            candidates = append(candidates, file.Join(programFiles, "Git", "bin", "bash.exe"))
+            candidates = append(candidates, file.Join(programFiles, "Git", "usr", "bin", "bash.exe"))
+        }
+        if programFilesX86 != "" {
+            candidates = append(candidates, file.Join(programFilesX86, "Git", "bin", "bash.exe"))
+            candidates = append(candidates, file.Join(programFilesX86, "Git", "usr", "bin", "bash.exe"))
+        }
+        if localAppData != "" {
+            candidates = append(candidates, file.Join(localAppData, "Programs", "Git", "bin", "bash.exe"))
+            candidates = append(candidates, file.Join(localAppData, "Programs", "Git", "usr", "bin", "bash.exe"))
+        }
+        if userProfile != "" {
+            candidates = append(candidates, file.Join(userProfile, "scoop", "apps", "git", "current", "bin", "bash.exe"))
+            candidates = append(candidates, file.Join(userProfile, "scoop", "apps", "git", "current", "usr", "bin", "bash.exe"))
+        }
+
+        candidates = append(candidates, `C:\msys64\usr\bin\bash.exe`)
+        candidates = append(candidates, `C:\msys64\mingw64\bin\bash.exe`)
+        candidates = append(candidates, `C:\cygwin64\bin\bash.exe`)
+    } else {
+        candidates = append(candidates, "/bin/bash")
+        candidates = append(candidates, "/usr/bin/bash")
+        candidates = append(candidates, "/usr/local/bin/bash")
+        candidates = append(candidates, "/opt/homebrew/bin/bash")
+    }
+
+    for _, candidate := range candidates {
+        if candidate != "" && file.IsExisted(candidate) {
+            return candidate
+        }
+    }
+
+    return ""
+}
+
+detectPowerShellPath = ()=>{
+    if commandRuns("pwsh -Version") {
+        return "pwsh"
+    }
+    if commandRuns("powershell.exe -Version") {
+        return "powershell.exe"
+    }
+    if commandRuns("powershell -Version") {
+        return "powershell"
+    }
+    return ""
+}
+
+bashPath := ""
+powershellPath := ""
+
+switch shellType {
+case "bash.exe":
+    shellType = "bash"
+case "cmd.exe":
+    shellType = "cmd"
+case "ps", "pwsh", "powershell.exe":
+    if shellType == "pwsh" {
+        powershellPath = "pwsh"
+    }
+    shellType = "powershell"
+}
+
+// 根据系统类型和用户设置确定shell类型
+if shellType == "" {
+    switch osType {
+    case "windows":
+        bashPath = detectBashPath()
+        if bashPath != "" {
+            shellType = "bash"
+            yakit.Info("Auto-detected Windows, using bash shell: %v", bashPath)
+        } else {
+            powershellPath = detectPowerShellPath()
+            if powershellPath != "" {
+                shellType = "powershell"
+                yakit.Info("Auto-detected Windows, bash not found, using PowerShell: %v", powershellPath)
+            } else {
+                shellType = "cmd"
+                yakit.Info("Auto-detected Windows, bash/PowerShell not found, using cmd shell")
+            }
+        }
+    case "linux", "darwin":
+        shellType = "bash"
+        yakit.Info("Auto-detected %v, using bash shell", osType)
+    default:
+        shellType = "bash"
+        yakit.Info("Unknown OS %v, defaulting to bash shell", osType)
+    }
+} else {
+    yakit.Info("Using specified shell: %v", shellType)
+}
+
+// 验证超时参数，确保不为零或负数
+if timeoutSeconds <= 0 {
+    timeoutSeconds = 60
+    yakit.Info("Invalid timeout value, using default 60 seconds")
+}
+
+// 创建带超时的上下文，保护系统资源
+ctx, cancel = context.WithTimeout(context.Background(), time.ParseDuration(sprint(timeoutSeconds) + "s")~)
+defer cancel()
+
+// 根据shell类型构建相应的命令执行器
+var cmd
+var err
+var scriptFile = ""
+// The generated wrapper is internal and must not remain after any exit path.
+defer func() {
+    if scriptFile != "" {
+        removeErr := file.Remove(scriptFile)
+        if removeErr != nil {
+            yakit.Warn("Failed to clean up internal temporary script: %v", removeErr)
+        }
+    }
+}()
+
+switch shellType {
+case "bash":
+    if bashPath == "" {
+        bashPath = detectBashPath()
+    }
+    if bashPath == "" {
+        yakit.Error("bash shell not found. Install bash or set shell to cmd/powershell on Windows.")
+        setProcessResultError("shell_not_found", "bash shell not found")
+        return
+    }
+    
+    // Generate a temporary script file and run it through a login bash.
+    // This avoids quoting issues while letting profile files populate PATH/env.
+    scriptContent := `#!/usr/bin/env bash
+# Auto-generated script by AI tool
+# Runs under bash --login; no extra set -e or command tracing is enabled.
+
+# User command starts here
+` + command + `
+`
+
+    // Yak tool sources may be checked out with CRLF line endings. Raw string
+    // literals preserve those bytes, which makes Linux bash interpret the
+    // generated script as commands such as $'uptime\r'. Normalize both the
+    // template and user-provided command to LF before saving the script.
+    scriptContent = str.ReplaceAll(scriptContent, "\r\n", "\n")
+    scriptContent = str.ReplaceAll(scriptContent, "\r", "\n")
+    
+    // Create temporary script file
+    scriptFile, err = file.TempFileName("ai_bash_script_*.sh")
+    if err != nil {
+        yakit.Error("Failed to create temporary script file: %v", err)
+        setProcessResultError("script_create_error", err)
+        return
+    }
+    
+    // Write script content to file
+    err = file.Save(scriptFile, scriptContent)
+    if err != nil {
+        yakit.Error("Failed to write script content to file: %v", err)
+        setProcessResultError("script_write_error", err)
+        return
+    }
+    
+    yakit.Info("Executing bash login shell with %d seconds timeout", timeoutSeconds)
+    
+    // Execute the script using login bash so /etc/profile and user bash profile files load.
+    bashScriptFile := scriptFile
+    if osType == "windows" {
+        // Git Bash/MSYS/Cygwin handle forward-slash Windows paths more reliably.
+        bashScriptFile = str.ReplaceAll(scriptFile, "\\", "/")
+    }
+    cmd, err = exec.CommandContext(ctx, quoteForExec(bashPath) + " --login " + quoteForExec(bashScriptFile))
+    
+case "cmd":
+    // For Windows cmd, pass the whole user command as one /c argument.
+    yakit.Info("Executing cmd command with %d seconds timeout", timeoutSeconds)
+    cmd, err = exec.CommandContext(ctx, "cmd.exe /d /s /c " + quoteForExec(command))
+    
+case "powershell":
+    if powershellPath == "" {
+        powershellPath = detectPowerShellPath()
+    }
+    if powershellPath == "" {
+        yakit.Error("PowerShell shell not found.")
+        setProcessResultError("shell_not_found", "PowerShell shell not found")
+        return
+    }
+
+    // For PowerShell, create a temporary script file as well.
+    scriptContent := `# Auto-generated PowerShell script by AI tool
+# Runs with normal PowerShell profile loading; no extra tracing or ErrorActionPreference is forced.
+
+# User command starts here
+` + command + `
+`
+    
+    scriptFile, err = file.TempFileName("ai_powershell_script_*.ps1")
+    if err != nil {
+        yakit.Error("Failed to create temporary PowerShell script file: %v", err)
+        setProcessResultError("script_create_error", err)
+        return
+    }
+    
+    err = file.Save(scriptFile, scriptContent)
+    if err != nil {
+        yakit.Error("Failed to write PowerShell script content to file: %v", err)
+        setProcessResultError("script_write_error", err)
+        return
+    }
+    
+    yakit.Info("Executing PowerShell script with %d seconds timeout", timeoutSeconds)
+    
+    cmd, err = exec.CommandContext(ctx, quoteForExec(powershellPath) + " -NoLogo -ExecutionPolicy Bypass -File " + quoteForExec(scriptFile))
+    
+default:
+    yakit.Error("Unsupported shell type: %v. Supported types: bash, cmd, powershell", shellType)
+    setProcessResultError("unsupported_shell", shellType)
+    return
+}
+
+RESULT["shell"] = shellType
+
+if err != nil {
+    yakit.Error("Failed to create %v command: %v", shellType, err)
+    setProcessResultError("command_create_error", err)
+    return
+}
+
+// Platform-aware output encoding conversion:
+// - Windows: cmd.exe/powershell may output GBK-encoded text, use codec.GBKSafe to convert
+// - macOS/Linux: bash outputs UTF-8 natively, use codec.FixUTF8 to preserve valid UTF-8
+//   and only escape truly invalid bytes (e.g. binary data mixed into output)
+//
+// Why not use codec.GBKSafe on macOS/Linux?
+//   GBKSafe checks utf8.Valid() on the ENTIRE buffer. If even one invalid byte exists
+//   (e.g. from httpd -V or other commands mixing binary into stderr), it converts the
+//   ENTIRE buffer from GBK to UTF-8, which corrupts all Chinese UTF-8 characters
+//   (e.g. "服务配置检查" becomes "鑸嗛姊烯闁磅曞夊€鑺6").
+toUtf8 = (s)=>{
+    if osType == "windows" {
+        res, err = codec.GBKSafe(s)
+        if err {
+            // GBK conversion failed, fall back to fixing invalid bytes
+            return codec.FixUTF8(s)
+        }
+        return res
+    }
+    // macOS/Linux: output is UTF-8, preserve valid characters and escape bad bytes
+    return codec.FixUTF8(s)
+}
+
+// 创建输出缓冲区以捕获命令结果
+stdoutbuf = bufio.NewBuffer()
+stderrbuf = bufio.NewBuffer()
+stdoutPipe, stdoutPipeErr := cmd.StdoutPipe()
+if stdoutPipeErr != nil {
+    yakit.Error("Failed to create stdout pipe: %v", stdoutPipeErr)
+    setProcessResultError("stdout_pipe_error", stdoutPipeErr)
+    return
+}
+stderrPipe, stderrPipeErr := cmd.StderrPipe()
+if stderrPipeErr != nil {
+    yakit.Error("Failed to create stderr pipe: %v", stderrPipeErr)
+    setProcessResultError("stderr_pipe_error", stderrPipeErr)
+    return
+}
+
+// A descendant may inherit the pipes. The command deadline must also unblock
+// stream readers even on platforms that only terminate the immediate process.
+streamCtx, stopStreamWatch = context.WithCancel(ctx)
+streamDone = make(chan bool, 1)
+streamTimedOut = make(chan bool, 1)
+streamWatchWg = sync.NewWaitGroup()
+streamWatchWg.Add(1)
+go func() {
+    defer streamWatchWg.Done()
+    <-streamCtx.Done()
+    if len(streamDone) == 0 {
+        streamTimedOut <- true
+        stdoutPipe.Close()
+        stderrPipe.Close()
+    }
+}()
+
+streamWg := sync.NewWaitGroup()
+streamWg.Add(2)
+stdoutStreamLen := 0
+stderrStreamLen := 0
+
+go func() {
+    defer streamWg.Done()
+    io.ReadEvery1s(context.Background(), stdoutPipe, func(raw) {
+        rawLen := len(raw)
+        if rawLen <= stdoutStreamLen {
+            return true
+        }
+        delta := raw[stdoutStreamLen:]
+        stdoutStreamLen = rawLen
+        stdoutbuf.Write(delta)
+        yakit.Info("Stdout(stream):\n%v", toUtf8(string(delta)))
+        return true
+    })
+}()
+
+go func() {
+    defer streamWg.Done()
+    io.ReadEvery1s(context.Background(), stderrPipe, func(raw) {
+        rawLen := len(raw)
+        if rawLen <= stderrStreamLen {
+            return true
+        }
+        delta := raw[stderrStreamLen:]
+        stderrStreamLen = rawLen
+        stderrbuf.Write(delta)
+        yakit.Info("Stderr(stream):\n%v", toUtf8(string(delta)))
+        return true
+    })
+}()
+
+// 执行命令并处理结果
+startTime = time.Now()
+// Run/Wait closes StdoutPipe and StderrPipe. Let the stream readers consume EOF
+// before Wait reclaims those pipes, otherwise a fast command can lose its output.
+err = cmd.Start()
+if err != nil {
+    stdoutPipe.Close()
+    stderrPipe.Close()
+}
+streamWg.Wait()
+streamDone <- true
+stopStreamWatch()
+streamWatchWg.Wait()
+if err == nil { err = cmd.Wait() }
+elapsed = time.Since(startTime)
+elapsedSec = int(elapsed.Seconds())
+elapsedMs = elapsed.Milliseconds()
+// Some CommandContext implementations return from Run just before ctx.Err()
+// becomes visible. The command is owned by this deadline, so an execution error
+// at the configured deadline is also objective timeout evidence.
+deadlineWindowMs = timeoutSeconds * 1000
+isTimeout = len(streamTimedOut) > 0 || ctx.Err() != nil || (err != nil && elapsedMs >= deadlineWindowMs - 20)
+exitCode = nil
+exitCodeAvailable = false
+
+if cmd.ProcessState != nil {
+    RESULT["process_started"] = true
+    RESULT["process_completed"] = true
+    processExitCode = cmd.ProcessState.ExitCode()
+    // TerminateProcess on Windows reports 1 for a killed process; it is not
+    // an exit status returned by the command. Timeout remains the sole outcome.
+    if !isTimeout && processExitCode >= 0 {
+        exitCode = processExitCode
+        exitCodeAvailable = true
+    }
+}
+
+RESULT["duration_ms"] = elapsedMs
+RESULT["timed_out"] = isTimeout
+RESULT["exit_code"] = exitCode
+RESULT["exit_code_available"] = exitCodeAvailable
+if exitCodeAvailable {
+    RESULT["exit_code_accepted"] = acceptedExitCodeSet[sprint(exitCode)] == true
+}
+
+if err != nil || isTimeout {
+    if err != nil { RESULT["process_error"] = sprint(err) }
+    if isTimeout {
+        RESULT["termination_reason"] = "timeout"
+        yakit.Info("COMMAND TIMEOUT: The command was killed after %d seconds timeout. The command may be running too long or hanging indefinitely.", timeoutSeconds)
+        yakit.Info("SUGGESTION: For long-running commands, consider using 'timeout' command wrapper (e.g., 'timeout 30 your_command'), or add limits to your command (e.g., 'ping -c 5' instead of 'ping').")
+    } elif exitCodeAvailable {
+        RESULT["termination_reason"] = "exit"
+        yakit.Info("%v process exited with code %d (accepted=%v)", shellType, exitCode, RESULT["exit_code_accepted"])
+    } else {
+        RESULT["termination_reason"] = "signal_or_unavailable"
+        yakit.Info("%v process ended without an available exit code: %v", shellType, err)
+        if shellType == "bash" {
+            yakit.Info("TIP: Bash is executed as a login shell. If PATH/env differs from your terminal, check /etc/profile and your bash profile files.")
+        }
+    }
+} else {
+    RESULT["termination_reason"] = "exit"
+}
+
+// 输出已经在执行过程中实时流式打印；这里仅处理无输出场景。
+if stdoutbuf.Len() <= 0 && stderrbuf.Len() <= 0 {
+    if isTimeout {
+        yakit.Info("No output captured before timeout")
+    } else {
+        yakit.Info("No stdout/stderr observations were produced by the %v process", shellType)
+    }
+}
+
+yakit.Info("Process observation complete in %dms: exit_code=%v, exit_code_available=%v, accepted=%v, timed_out=%v", elapsedMs, exitCode, exitCodeAvailable, RESULT["exit_code_accepted"], isTimeout)
+
+if elapsedSec > 20 && !isTimeout {
+    stdoutStr = stdoutbuf.String()
+    hasPython = str.Contains(command, "python") || str.Contains(command, ".py")
+    hasExcel = str.Contains(command, "read_excel") || str.Contains(command, ".xlsx") || str.Contains(command, ".xls")
+    hasCsv = str.Contains(command, "read_csv") || str.Contains(command, ".csv")
+    hasPandas = str.Contains(command, "pandas") || str.Contains(command, "import pd") || str.Contains(command, "pd.read")
+    hasJson = str.Contains(command, "json.dump") || str.Contains(command, "json.loads")
+    hasCache = str.Contains(command, "_cache.csv") || str.Contains(command, "_cache.pkl") || str.Contains(command, "to_csv") || str.Contains(command, "to_pickle")
+
+    if hasPython && hasExcel && !hasCache {
+        yakit.Info("[SLOW EXECUTION: %ds] Python script loaded Excel data without caching.", elapsedSec)
+        yakit.Info("[CACHING ADVICE] Save a CSV/pickle cache after loading Excel so subsequent scripts run 10x faster:")
+        yakit.Info("  df.to_csv('/tmp/<name>_cache.csv', index=False)  # then use pd.read_csv() in later scripts")
+        yakit.Info("  OR df.to_pickle('/tmp/<name>_cache.pkl')  # preserves dtypes, use pd.read_pickle() later")
+    } elif hasPython && hasPandas && !hasExcel && !hasCache {
+        yakit.Info("[SLOW EXECUTION: %ds] Python pandas script took a while.", elapsedSec)
+        yakit.Info("[ADVICE] If processing large datasets, consider saving intermediate results to a file:")
+        yakit.Info("  import json; json.dump(results, open('/tmp/analysis_results.json','w'), default=str)")
+        yakit.Info("  This lets subsequent tasks read results directly without re-computation.")
+    } elif hasPython && hasCache {
+        yakit.Info("[EXECUTION: %ds] Script used data caching. If still slow, the computation itself is heavy.", elapsedSec)
+        yakit.Info("[ADVICE] Consider saving final analysis results to JSON for downstream tasks.")
+    } elif hasPython {
+        yakit.Info("[SLOW EXECUTION: %ds] Python script took a while to complete.", elapsedSec)
+        yakit.Info("[ADVICE] For large data processing, save results to files for reuse across tasks:")
+        yakit.Info("  - Data files: df.to_csv('/tmp/<name>.csv', index=False)")
+        yakit.Info("  - Analysis results: json.dump(results, open('/tmp/results.json','w'), default=str)")
+    } else {
+        yakit.Info("[SLOW EXECUTION: %ds] Command took over 20 seconds.", elapsedSec)
+        yakit.Info("[ADVICE] If this command processes large files repeatedly, consider caching intermediate results to /tmp/ for reuse.")
+    }
+}

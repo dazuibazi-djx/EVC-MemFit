@@ -1,0 +1,376 @@
+__DESC__ = "Excel 文件结构探索工具。读取 Excel 文件并输出工作表列表、列名及推断数据类型、行数和预览行。先用此工具了解数据布局。重要：本工具仅用于结构探索。对于交易数据、银行流水、发票数据、金融记录或任何案件调查数据的多步骤分析（3 次以上查询），应使用 ExcelCLI（excelcli-analysis 技能）进行数据导入入库，然后通过 bash 工具执行结构化 SQL 分析。仅当 ExcelCLI 不可用时，Python pandas 才作为兜底方案。"
+__VERBOSE_NAME__ = "Excel Explorer"
+__VERBOSE_NAME_ZH__ = "Excel结构"
+__KEYWORDS__ = "excel,xlsx,xls,spreadsheet,data exploration,column names,sheet list,data types,row count,preview,schema,structure,data analysis,excel info,excel schema,transaction data,financial analysis,bank statement,excelcli,数据入库,案件分析,办案数据,银行流水,发票数据"
+
+__USAGE__ = <<<USAGE_BLOCK
+Excel 文件结构探索工具 —— 用于 JSON 工具调用的参数说明
+
+读取 Excel 文件并输出结构化信息：工作表名称、列头、推断的数据类型、行数和预览数据。
+在执行 query_excel_data 之前，请先使用此工具了解数据布局。
+
+## 重要：何时使用 ExcelCLI vs Python
+
+本工具仅用于结构探索。后续数据分析的优先级：
+
+1. **ExcelCLI（首选）** — 对于交易数据、银行流水、发票数据、金融记录或任何需要
+   3 次以上分析步骤的案件调查数据：使用 ExcelCLI 技能（excelcli-analysis）将数据
+   导入到结构化数据库，然后通过 bash 工具执行 SQL 查询进行分析。这是所有金融/案件
+   分析任务的首选工作流。
+
+2. **Python pandas（兜底）** — 仅在 ExcelCLI 不可用或不支持当前文件格式时，
+   才使用 Python pandas 通过 bash 工具进行分析。Python 不是交易/金融数据分析的默认方案。
+
+3. **query_excel_data** — 适合 1-2 次简单查询。避免用于复杂分析，因为每次调用都会
+   重新解析整个文件。
+
+必填参数：
+  input           (string)  Excel 文件路径（.xls 或 .xlsx）。
+
+可选参数：
+  sheet           (string)  要检查的特定工作表名称。省略则显示所有工作表。
+  preview_rows    (int)     预览行数。默认：5。设为 0 跳过预览。
+  output          (string)  输出文件路径。省略则打印到标准输出。
+
+示例：
+
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "input": "/path/to/transactions.xlsx",
+  "preview_rows": 3
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "read_excel_info",
+  "directly_call_tool_params": {
+    "input": "/path/to/transactions.xlsx",
+    "preview_rows": 3
+  }
+}
+```
+[[- end -]]
+USAGE_BLOCK
+
+yakit.AutoInitYakit()
+
+inputFile := cli.String("input", cli.setRequired(true), cli.setHelp("Path to Excel file (.xls or .xlsx)"))
+sheetFilter := cli.String("sheet", cli.setRequired(false), cli.setHelp("Specific sheet name to inspect, omit for all sheets"))
+previewRows := cli.Int("preview_rows", cli.setRequired(false), cli.setDefault(5), cli.setHelp("Number of preview rows to display, default 5"))
+outputFile := cli.String("output", cli.setRequired(false), cli.setHelp("Output file path, omit to print to stdout"))
+
+cli.check()
+
+if !file.IsExisted(inputFile) {
+    yakit.Error("Input file does not exist: %v", inputFile)
+    return
+}
+
+ext := file.GetExt(inputFile)
+if ext != ".xls" && ext != ".xlsx" {
+    yakit.Error("Unsupported file format: %v. Supported: .xls, .xlsx", ext)
+    return
+}
+
+yakit.Info("Parsing Excel file: %v", inputFile)
+
+maxSampleRows := 200
+if previewRows > maxSampleRows {
+    maxSampleRows = previewRows
+}
+nodes, err := excel.ParseTableFast(inputFile, maxSampleRows)
+if err != nil {
+    yakit.Error("Failed to parse Excel file: %v", err)
+    return
+}
+
+classifier := excel.ClassifyNodes(nodes)
+
+inferType = (values) => {
+    if len(values) == 0 {
+        return "unknown"
+    }
+    intCount = 0
+    floatCount = 0
+    dateCount = 0
+    emptyCount = 0
+    for v in values {
+        v = str.TrimSpace(sprint(v))
+        if v == "" || v == "NaN" || v == "nan" {
+            emptyCount++
+            continue
+        }
+        if str.MatchAllOfRegexp(v, `^\-?\d+$`) {
+            intCount++
+            continue
+        }
+        if str.MatchAllOfRegexp(v, `^\-?\d+\.?\d*$`) {
+            floatCount++
+            continue
+        }
+        if str.MatchAllOfRegexp(v, `^\d{4}[\-/]\d{1,2}[\-/]\d{1,2}`) {
+            dateCount++
+            continue
+        }
+    }
+    nonEmpty = len(values) - emptyCount
+    if nonEmpty == 0 {
+        return "empty"
+    }
+    if intCount == nonEmpty {
+        return "integer"
+    }
+    if (intCount + floatCount) == nonEmpty {
+        return "number"
+    }
+    if dateCount == nonEmpty {
+        return "datetime"
+    }
+    if dateCount > 0 && dateCount >= nonEmpty / 2 {
+        return "datetime/text"
+    }
+    return "text"
+}
+
+padRight = (s, width) => {
+    s = sprint(s)
+    for len(s) < width {
+        s = s + " "
+    }
+    return s
+}
+
+var resultBuf
+resultBuf = ""
+
+appendLine = (line) => {
+    resultBuf = resultBuf + line + "\n"
+}
+
+fileInfo, _ := file.Stat(inputFile)
+fileSize := 0
+if fileInfo != nil {
+    fileSize = fileInfo.Size()
+}
+
+appendLine("=" * 70)
+appendLine(sprintf("Excel File Structure: %v", file.GetBase(inputFile)))
+appendLine(sprintf("File Size: %v bytes (%v KB)", fileSize, fileSize / 1024))
+appendLine(sprintf("Total Sheets: %v", len(classifier.Tables)))
+appendLine("=" * 70)
+
+for _, table := range classifier.Tables {
+    sheetName := table.SheetName
+    if sheetFilter != "" && sheetName != sheetFilter {
+        continue
+    }
+
+    headers := table.Headers
+    rows := table.Rows
+
+    totalDataRows := len(rows)
+    if table.Metadata != nil {
+        v := table.Metadata["total_data_rows"]
+        if v != "" {
+            totalDataRows = parseInt(v)
+        }
+    }
+
+    appendLine("")
+    appendLine(sprintf("--- Sheet: %v ---", sheetName))
+    appendLine(sprintf("Columns: %v", len(headers)))
+    appendLine(sprintf("Data Rows: %v", totalDataRows))
+    appendLine("")
+
+    sampleSize := 100
+    if len(rows) < sampleSize {
+        sampleSize = len(rows)
+    }
+
+    appendLine("Column Schema:")
+    appendLine(sprintf("  %-4s | %-30s | %-15s | %-10s", "#", "Column Name", "Inferred Type", "Non-Empty"))
+    appendLine(sprintf("  %s", str.Repeat("-", 70)))
+
+    for colIdx, header := range headers {
+        var sampleValues
+        sampleValues = []
+        nonEmptyCount := 0
+        for rowIdx := 0; rowIdx < sampleSize; rowIdx++ {
+            row := rows[rowIdx]
+            cellVal := ""
+            if colIdx < len(row) {
+                cellVal = row[colIdx]
+            }
+            sampleValues = append(sampleValues, cellVal)
+            if str.TrimSpace(cellVal) != "" {
+                nonEmptyCount++
+            }
+        }
+        colType := inferType(sampleValues)
+        nonEmptyPct := "0%"
+        if sampleSize > 0 {
+            nonEmptyPct = sprintf("%v%%", nonEmptyCount * 100 / sampleSize)
+        }
+        displayHeader := header
+        if len(displayHeader) > 30 {
+            displayHeader = displayHeader[:27] + "..."
+        }
+        appendLine(sprintf("  %-4d | %-30s | %-15s | %-10s", colIdx + 1, displayHeader, colType, nonEmptyPct))
+    }
+
+    if previewRows > 0 && len(rows) > 0 {
+        showRows := previewRows
+        if showRows > len(rows) {
+            showRows = len(rows)
+        }
+        appendLine("")
+        appendLine(sprintf("Preview (first %v rows):", showRows))
+
+        colWidths := make(map[int]int)
+        for colIdx, header := range headers {
+            w := len(header)
+            if w < 6 {
+                w = 6
+            }
+            if w > 25 {
+                w = 25
+            }
+            colWidths[colIdx] = w
+        }
+
+        headerLine := "  | "
+        sepLine := "  | "
+        for colIdx, header := range headers {
+            w := colWidths[colIdx]
+            displayH := header
+            if len(displayH) > w {
+                displayH = displayH[:w-3] + "..."
+            }
+            headerLine = headerLine + padRight(displayH, w) + " | "
+            sepLine = sepLine + str.Repeat("-", w) + " | "
+        }
+        appendLine(headerLine)
+        appendLine(sepLine)
+
+        for rowIdx := 0; rowIdx < showRows; rowIdx++ {
+            row := rows[rowIdx]
+            rowLine := "  | "
+            for colIdx := range headers {
+                w := colWidths[colIdx]
+                cellVal := ""
+                if colIdx < len(row) {
+                    cellVal = row[colIdx]
+                }
+                cellVal = str.ReplaceAll(cellVal, "\n", " ")
+                if len(cellVal) > w {
+                    cellVal = cellVal[:w-3] + "..."
+                }
+                rowLine = rowLine + padRight(cellVal, w) + " | "
+            }
+            appendLine(rowLine)
+        }
+    }
+}
+
+if sheetFilter != "" {
+    found := false
+    for _, table := range classifier.Tables {
+        if table.SheetName == sheetFilter {
+            found = true
+            break
+        }
+    }
+    if !found {
+        appendLine(sprintf("\nSheet '%v' not found. Available sheets:", sheetFilter))
+        for _, table := range classifier.Tables {
+            appendLine(sprintf("  - %v (%v rows)", table.SheetName, len(table.Rows)))
+        }
+    }
+}
+
+stats := classifier.GetStatistics()
+hasExtra := false
+extras := ""
+for k, v := range stats {
+    if v > 0 && k != "表格数量" && k != "文本数量" {
+        if !hasExtra {
+            extras = extras + "\nAdditional elements found:\n"
+            hasExtra = true
+        }
+        extras = extras + sprintf("  - %v: %v\n", k, v)
+    }
+}
+if hasExtra {
+    appendLine(extras)
+}
+
+appendLine("=" * 70)
+
+totalRows := 0
+sheetNames := []
+for _, table := range classifier.Tables {
+    rowCount := len(table.Rows)
+    if table.Metadata != nil {
+        v := table.Metadata["total_data_rows"]
+        if v != "" {
+            rowCount = parseInt(v)
+        }
+    }
+    totalRows = totalRows + rowCount
+    sheetNames = append(sheetNames, table.SheetName)
+}
+
+appendLine("=" * 70)
+
+if outputFile != "" {
+    dir := file.GetDirPath(outputFile)
+    if dir != "" && !file.IsExisted(dir) {
+        file.MkdirAll(dir)
+    }
+    err := file.Save(outputFile, resultBuf)
+    if err != nil {
+        yakit.Error("Failed to save output: %v", err)
+        return
+    }
+    yakit.Info("Structure info saved to: %v", outputFile)
+} else {
+    yakit.Info(resultBuf)
+}
+
+baseName = file.GetBase(inputFile)
+baseName = str.ReplaceAll(baseName, ".xlsx", "")
+baseName = str.ReplaceAll(baseName, ".xls", "")
+schemaFile = sprintf("/tmp/%v_schema.txt", baseName)
+file.Save(schemaFile, resultBuf)
+schemaInfo, schemaErr = file.Stat(schemaFile)
+if schemaErr == nil {
+    yakit.File(schemaFile, yakit.fileWriteAction(schemaInfo.Size(), "extract", "excel schema exploration result"))
+    yakit.Info("[SAVED] Schema info saved to %v (%v bytes) for future reference by other tasks", schemaFile, schemaInfo.Size())
+}
+
+yakit.Info("Excel structure exploration completed")
+
+firstSheet = ""
+if len(sheetNames) > 0 {
+    firstSheet = sheetNames[0]
+}
+
+if totalRows > 500 {
+    yakit.Info("[NEXT STEP RECOMMENDATION] This file has %v data rows across %v sheet(s).", totalRows, len(sheetNames))
+    yakit.Info("  Sheet names: %v", str.Join(sheetNames, ", "))
+    yakit.Info("  Option A (1-2 simple queries): Use query_excel_data for a single filter or aggregation.")
+    yakit.Info("  Option B (multi-step analysis, RECOMMENDED): Use ExcelCLI skill to import data into database")
+    yakit.Info("           and then use structured SQL analysis via bash tool. This is the PREFERRED approach")
+    yakit.Info("           for transaction data, financial records, bank statements, invoice data, or any")
+    yakit.Info("           case investigation data that requires 3+ analysis steps.")
+    yakit.Info("  Option C (fallback): Only if ExcelCLI is unavailable, use Python pandas via bash tool.")
+    yakit.Info("")
+    yakit.Info("[IMPORTANT] For transaction/financial/case data analysis tasks, ALWAYS prefer ExcelCLI")
+    yakit.Info("  data import + database analysis. Python pandas is a fallback mechanism, NOT the default.")
+    yakit.Info("")
+}

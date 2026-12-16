@@ -1,0 +1,1306 @@
+__DESC__ = <<<DESC_BLOCK
+Browser automation tool (go-rod/CDP) for controlling a real Chrome/Chromium instance.
+
+*** CRITICAL LIMITATION: This tool CANNOT see raw HTTP responses ***
+A browser renders pages and gives you the RENDERED DOM, but it does NOT expose raw HTTP traffic:
+  - NO raw response headers / status line / Set-Cookie in their original wire form.
+  - NO raw response body bytes — you only get the browser's parsed/modified DOM, not the source.
+  - NO request inspection — you cannot see what was actually sent on the wire.
+  - NO network-level timing / redirect chain / proxy-level visibility.
+If you need ANY of the above (and most CTF / recon / injection tasks do), use an HTTP request tool
+instead — it returns the true raw response with headers, status, body, and timing. Only use this
+browser tool when JS rendering or real interaction is strictly required.
+
+*** WHEN TO USE THIS TOOL (strict gate — read before calling) ***
+Use this tool ONLY when the task explicitly requires a REAL browser to:
+  - Render JavaScript that produces the page content (SPA / React / Vue / dynamic pages)
+  - Click buttons, fill forms, or interact with a live rendered page
+  - Handle native JS dialogs (alert / confirm / prompt)
+  - Take screenshots of a rendered page
+op=open already returns a page recon (title/url/forms/links/scripts/comments/text from the rendered DOM),
+so a SINGLE op=open is usually enough to inspect a page — you rarely need a second call.
+
+*** DO NOT USE THIS TOOL FOR (use lighter tools instead) ***
+- Fetching a page body / sending headers / seeing the raw response -> use an HTTP request tool
+- Port scanning / service probing -> use a port scan tool
+- Static HTML / source analysis / regex on response -> use an HTTP request tool then analyze the text
+- CTF recon that only needs to READ a page (no clicking/rendered JS) -> use an HTTP request tool first;
+  only switch to this browser tool when the response is JS-rendered or you must interact with the page.
+- Fingerprinting / vulnerability scanning -> use a fingerprint matching or poc tool
+
+Two interaction strategies:
+
+1. Snapshot strategy: open -> snapshot (get @eN refs) -> fill/click using refs.
+   Works for simple static pages. If snapshot returns 0 refs, DO NOT retry -- switch to JS strategy.
+
+2. JavaScript strategy: open -> eval JS to discover selectors ->
+   fill/click using CSS selectors, OR do everything in a single eval call.
+   More reliable for SPA/React/Vue/dynamic pages.
+
+Both "target" for click/fill accept @eN refs AND CSS selectors (e.g. "input[name=username]").
+The browser instance persists across tool calls via session ID.
+
+Native alert/confirm/prompt: dialog text is returned to AI; use op=get subop=dialog then
+op=handle_dialog action=accept|dismiss (value for prompt). Do NOT ignore blocking dialogs.
+DESC_BLOCK
+__VERBOSE_NAME__ = "Browser Automation"
+__VERBOSE_NAME_ZH__ = "浏览器自动化"
+__KEYWORDS__ = "browser,chrome,CDP,headless,screenshot,snapshot,click,fill,form,login,tab,dialog,scroll,DOM-accessibility-ref"
+
+__USAGE__ = <<<USAGE_BLOCK
+Browser Automation Tool - Usage Guide
+
+## Decision Gate: Do You Even Need a Browser?
+  Before calling this tool, ask: can an HTTP request tool get what I need?
+  - Just reading a page / sending headers / seeing the raw response / scanning -> use an HTTP request tool. Do NOT call this browser tool.
+  - Page is JS-rendered, or you must click/fill/screenshot in a real browser -> use this browser tool.
+  - For CTF / recon of an unknown target: try an HTTP request tool FIRST; only escalate to this browser tool
+    when the response clearly needs JS rendering or real interaction.
+  - Remember: this browser tool CANNOT give you raw HTTP responses (headers, status line, raw body).
+    If your task depends on inspecting the raw response, an HTTP request tool is the only correct choice.
+
+## op=open Returns a One-Shot Page Recon
+  op=open does NOT just open a page. After loading, it automatically evaluates a recon script
+  and returns: title, url, html size, HTML comments, forms (with field names/types), unique links
+  (up to 30), external script srcs, meta tags, and a 600-char text preview.
+  => In most cases ONE op=open is enough to understand the page. Avoid chaining open->get->snapshot
+     just to "see" the page; the recon summary already has what you need.
+
+## Two Strategies (Choose Based on Page Type)
+
+### Strategy A: Snapshot + Refs (simple static pages)
+  open (already returns recon) -> snapshot (get @e1, @e2 refs) -> fill/click using refs -> re-snapshot
+  Good for: static HTML pages where snapshot returns interactive element refs.
+
+### Strategy B: JavaScript-First (for login/form/SPA pages)
+  open (recon) -> eval JS to extract selectors -> fill/click using CSS selectors
+  OR: open -> eval JS that fills form + clicks submit in one call
+  Good for: SPA, React, Vue, dynamic pages, pages where snapshot returns 0 refs.
+
+*** If snapshot returns 0 refs, DO NOT retry snapshot. Switch to Strategy B immediately. ***
+
+## Parameters
+
+Required:
+  op        (string)  One of:
+                      Navigation: "open", "back", "forward", "reload", "close"
+                      Snapshot:   "snapshot"
+                      Interact:   "click", "fill", "type"
+                      Info:       "get"
+                      Wait:       "wait"
+                      Capture:    "screenshot"
+                      Script:     "eval"
+                      Tab:        "tab_list", "tab_new", "tab_switch", "tab_close"
+
+Conditional:
+  url       (string)  URL for op=open/tab_new
+  target    (string)  @eN ref OR CSS selector for op=click/fill/drag/setfiles/hover/select/check/uncheck/scrollintoview
+                      Examples: "@e1", "input[name=username]", "#login-btn", "button[type=submit]"
+  source    (string)  @eN ref OR CSS selector for op=drag that is element drag from
+                      Examples: "@e1", "input[name=username]", "#login-btn", "button[type=submit]"
+  value     (string)  Text for op=fill/type/setfiles/select/press
+  subop     (string)  Sub-op for "get": title, url, html, text, cookies, dialog
+  action    (string)  For op=handle_dialog: accept|dismiss (aliases ok/cancel/yes/no)
+  js        (string)  JavaScript for op=eval；多行 js 按下方当前协议示例传入。
+
+Optional:
+  timeout   (int)     Timeout in seconds. Default: 30.
+  session   (string)  Session ID. Default: "ai-browser".
+  headless  (string)  "no" (default, visible browser) or "yes" (headless).
+  wait-type (string)  "selector", "visible", "ms", "text" or "js" for op=wait
+  wait-value(string)  CSS selector, ms value, html body text or js condition for op=wait
+  tab-index (string)  Tab index for tab_switch/tab_close
+  exe-path  (string)  Chrome/Chromium executable path. Defaults to yakit "global-chrome-path" config.
+                     When set, this path is used instead of auto-detecting Chrome on the system.
+
+[[- if .FunctionCallMode -]]
+多行业务参数放入 JSON 字符串，换行、引号和反斜杠正确转义；不要输出外置正文。
+[[- else -]]
+多行业务参数使用本次 nonce 的 AITAG 原样传入，其余参数用 JSON；两者会合并。
+[[- end -]]
+
+## JavaScript-First Strategy (for Login/Form Pages)
+
+For login pages, forms, and dynamic content, using op=eval with JavaScript is more reliable
+than snapshot+fill+click. A single eval call can:
+  - Discover all form fields
+  - Fill username and password
+  - Click the submit button
+  - Return the result
+
+### Example: Discover form fields with one eval call
+
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "op": "eval",
+  "js": "JSON.stringify(Array.from(document.querySelectorAll(\"input,select,textarea,button\")).map(el => ({\n  tag: el.tagName, type: el.type||\"\", name: el.name||\"\", id: el.id||\"\",\n  placeholder: el.placeholder||\"\", selector: el.id ? \"#\"+el.id : (el.name ? el.tagName.toLowerCase()+\"[name='\"+el.name+\"']\" : \"\"),\n  text: el.textContent.trim().slice(0,50)\n})))"
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "use_browser",
+  "directly_call_tool_params": {
+    "op": "eval"
+  }
+}
+```
+
+<|TOOL_PARAM_js_{NONCE}|>
+JSON.stringify(Array.from(document.querySelectorAll("input,select,textarea,button")).map(el => ({
+  tag: el.tagName, type: el.type||"", name: el.name||"", id: el.id||"",
+  placeholder: el.placeholder||"", selector: el.id ? "#"+el.id : (el.name ? el.tagName.toLowerCase()+"[name='"+el.name+"']" : ""),
+  text: el.textContent.trim().slice(0,50)
+})))
+<|TOOL_PARAM_js_END_{NONCE}|>
+[[- end -]]
+
+### Example: Fill login form and submit in ONE eval call
+
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "op": "eval",
+  "js": "(function(){\n  var u = document.querySelector(\"input[name='username']\");\n  var p = document.querySelector(\"input[name='password']\");\n  var btn = document.querySelector(\"button[type='submit']\");\n  if(!u||!p||!btn) return JSON.stringify({error:\"form fields not found\", fields: document.querySelectorAll(\"input\").length});\n  u.value = \"admin\"; u.dispatchEvent(new Event(\"input\",{bubbles:true}));\n  p.value = \"password123\"; p.dispatchEvent(new Event(\"input\",{bubbles:true}));\n  btn.click();\n  return JSON.stringify({status:\"submitted\", username:\"admin\"});\n})()"
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "use_browser",
+  "directly_call_tool_params": {
+    "op": "eval"
+  }
+}
+```
+
+<|TOOL_PARAM_js_{NONCE}|>
+(function(){
+  var u = document.querySelector("input[name='username']");
+  var p = document.querySelector("input[name='password']");
+  var btn = document.querySelector("button[type='submit']");
+  if(!u||!p||!btn) return JSON.stringify({error:"form fields not found", fields: document.querySelectorAll("input").length});
+  u.value = "admin"; u.dispatchEvent(new Event("input",{bubbles:true}));
+  p.value = "password123"; p.dispatchEvent(new Event("input",{bubbles:true}));
+  btn.click();
+  return JSON.stringify({status:"submitted", username:"admin"});
+})()
+<|TOOL_PARAM_js_END_{NONCE}|>
+[[- end -]]
+
+### Example: After login, check if succeeded
+
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "op": "eval",
+  "js": "JSON.stringify({\n  url: location.href,\n  title: document.title,\n  bodyText: document.body.innerText.slice(0,500),\n  cookies: document.cookie\n})"
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "use_browser",
+  "directly_call_tool_params": {
+    "op": "eval"
+  }
+}
+```
+
+<|TOOL_PARAM_js_{NONCE}|>
+JSON.stringify({
+  url: location.href,
+  title: document.title,
+  bodyText: document.body.innerText.slice(0,500),
+  cookies: document.cookie
+})
+<|TOOL_PARAM_js_END_{NONCE}|>
+[[- end -]]
+
+## Snapshot + Refs Strategy (Simple Pages)
+
+Step 1: Open a page (op=open) -> auto-snapshot returns refs
+Step 2: Interact using refs (op=fill target=@e1 value=..., op=click target=@e2)
+Step 3: Re-snapshot after page changes (op=snapshot) -> refs refresh
+Step 4: Close when done (op=close)
+
+### Example: Open and interact with refs
+
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "op": "open",
+  "url": "https://example.com",
+  "timeout": 15
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "use_browser",
+  "directly_call_tool_params": {
+    "op": "open",
+    "url": "https://example.com",
+    "timeout": 15
+  }
+}
+```
+[[- end -]]
+
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "op": "fill",
+  "target": "@e1",
+  "value": "user@example.com"
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "use_browser",
+  "directly_call_tool_params": {
+    "op": "fill",
+    "target": "@e1",
+    "value": "user@example.com"
+  }
+}
+```
+[[- end -]]
+
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "op": "click",
+  "target": "@e3"
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "use_browser",
+  "directly_call_tool_params": {
+    "op": "click",
+    "target": "@e3"
+  }
+}
+```
+[[- end -]]
+
+## Using CSS Selectors Directly (No Snapshot Needed)
+
+fill and click accept CSS selectors directly. After discovering selectors via eval,
+you can use them without needing snapshot refs:
+
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "op": "fill",
+  "target": "input[name='username']",
+  "value": "admin"
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "use_browser",
+  "directly_call_tool_params": {
+    "op": "fill",
+    "target": "input[name='username']",
+    "value": "admin"
+  }
+}
+```
+[[- end -]]
+
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "op": "fill",
+  "target": "input[name='password']",
+  "value": "pass123"
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "use_browser",
+  "directly_call_tool_params": {
+    "op": "fill",
+    "target": "input[name='password']",
+    "value": "pass123"
+  }
+}
+```
+[[- end -]]
+
+[[- if .FunctionCallMode -]]
+arguments 示例：
+```json
+{
+  "op": "click",
+  "target": "button[type='submit']"
+}
+```
+[[- else -]]
+文本流 action：
+```json
+{
+  "@action": "directly_call_tool",
+  "directly_call_tool_name": "use_browser",
+  "directly_call_tool_params": {
+    "op": "click",
+    "target": "button[type='submit']"
+  }
+}
+```
+[[- end -]]
+
+## Snapshot Returns 0 Refs? (Troubleshooting)
+
+If snapshot returns 0 interactive element refs:
+  *** DO NOT retry snapshot. It will return 0 refs again. ***
+
+Instead:
+  1. Use op=eval with JS to discover form fields (see JS examples above)
+  2. Use the CSS selectors from JS results with op=fill and op=click directly
+  3. Or fill + submit the form entirely within a single op=eval call
+
+Common causes of 0 refs: SPA frameworks (React/Vue/Angular), Shadow DOM,
+iframes, dynamically loaded content, or pages requiring JS execution to render.
+
+## Powerful JS Patterns
+
+### Extract CSRF token from hidden field
+  eval js: document.querySelector("input[name='_token']").value
+
+### Get all links on page
+  eval js: JSON.stringify(Array.from(document.querySelectorAll("a")).map(a=>({href:a.href,text:a.textContent.trim()})))
+
+### Check response after form submit (wait + inspect)
+  eval js: JSON.stringify({url:location.href, title:document.title, body:document.body.innerText.slice(0,500)})
+
+### Extract cookies
+  eval js: document.cookie
+
+## SPA Pages (Vue/React/Angular) - Timing Issue
+
+SPA pages load a minimal HTML shell first, then JavaScript frameworks render content asynchronously.
+This means snapshot and eval may find 0 elements immediately after open.
+
+The tool auto-detects hash routes (#/) and waits for SPA rendering, but some pages need more time.
+
+If eval returns 0 elements after open:
+  1. op=wait wait-type=ms wait-value=3000  (give SPA time to render)
+  2. Re-run op=eval to discover elements
+  3. Or use a self-retrying JS pattern that polls until elements appear:
+     JS: (function poll(n){var els=document.querySelectorAll('input,button');
+          if(els.length>0||n<=0) return JSON.stringify(Array.from(els).map(e=>({tag:e.tagName,name:e.name,id:e.id,type:e.type})));
+          return new Promise(r=>setTimeout(()=>r(poll(n-1)),1000))})(5)
+
+Signs of SPA pages: URL contains #/, empty title after load, hasVue/hasReact/hasAngular in page info.
+
+## Native alert / confirm / prompt (AI must decide)
+
+When a page calls alert(), confirm(), or prompt(), page JS is BLOCKED until the dialog is handled.
+The tool does NOT auto-click. Output includes dialog_type and dialog_message for AI to read.
+
+Workflow:
+  1. open/click may stop with dialog info in output, OR op=get subop=dialog
+  2. Read dialog_message and decide:
+     - alert   -> op=handle_dialog action=accept
+     - confirm -> action=accept (OK) or action=dismiss (Cancel)
+     - prompt  -> action=accept value=<text to enter>
+  3. Continue snapshot/click/eval after dialog is handled
+
+IMPORTANT: After login submit (op=click), many sites call alert() immediately.
+Do NOT call op=eval until handle_dialog completes — eval will block or fail while alert is open.
+
+## Key Rules
+
+1. For login/form pages, PREFER JavaScript strategy over snapshot strategy.
+2. If snapshot returns 0 refs, DO NOT retry. Use eval JS to discover selectors.
+3. fill and click accept BOTH @eN refs AND CSS selectors (e.g. "input[name=username]").
+4. A single eval call can fill a form + click submit -- more efficient than multiple tool calls.
+5. After eval that submits a form, use another eval or get to check the result.
+6. 多行 JavaScript 使用当前协议对应的 js 参数示例。
+7. Close the browser when done to release resources.
+8. The open op auto-snapshots, but if refs are 0, switch to JS immediately.
+9. For SPA pages: if eval finds 0 elements, WAIT 3 seconds then retry. Do NOT spin.
+USAGE_BLOCK
+
+yakit.AutoInitYakit()
+
+// ========== CLI Parameters ==========
+op = cli.String("op", cli.setRequired(true), cli.setHelp("browser operation: open/snapshot/click/fill/type/get/wait/screenshot/eval/back/forward/reload/close/tab_list/tab_new/tab_switch/tab_close/drag/setfiles/hover/select/check/uncheck/scrollintoview/press/handle_dialog"))
+url = cli.String("url", cli.setRequired(false), cli.setHelp("URL for open/tab_new operations"))
+target = cli.String("target", cli.setRequired(false), cli.setHelp("element ref (@eN) or CSS selector for click/fill/drag/setfiles/hover/select/check/uncheck/scrollintoview"))
+source = cli.String("source", cli.setRequired(false), cli.setHelp("element ref (@eN) or CSS selector for drag"))
+value = cli.String("value", cli.setRequired(false), cli.setHelp("text value for fill/type/setfiles/select/press"))
+subop = cli.String("subop", cli.setRequired(false), cli.setHelp("sub-operation for get: title/url/html/text/cookies/dialog"))
+action = cli.String("action", cli.setRequired(false), cli.setHelp("for handle_dialog: accept|dismiss (ok/cancel/yes/no)"))
+js = cli.String("js", cli.setRequired(false), cli.setHelp("JavaScript code for eval operation. Use AITAG for multi-line scripts."))
+session = cli.String("session", cli.setRequired(false), cli.setHelp("browser session ID for instance reuse"), cli.setDefault("ai-browser"))
+headless = cli.String("headless", cli.setRequired(false), cli.setHelp("yes/no to show browser window (default: no, visible)"), cli.setDefault("no"))
+timeoutSeconds = cli.Int("timeout", cli.setRequired(false), cli.setHelp("browser timeout in seconds"), cli.setDefault(30))
+waitType = cli.String("wait-type", cli.setRequired(false), cli.setHelp("wait condition: selector/visible/ms/text/js"))
+waitValue = cli.String("wait-value", cli.setRequired(false), cli.setHelp("wait condition value"))
+tabIndex = cli.String("tab-index", cli.setRequired(false), cli.setHelp("tab index for tab_switch/tab_close"))
+exePath = cli.String("exe-path", cli.setRequired(false), cli.setHelp("Chrome/Chromium executable path. Defaults to the yakit-configured global-chrome-path."))
+
+cli.check()
+
+strictAllowedRaw = str.TrimSpace(os.Getenv("YAK_EGHTP_ALLOWED_ORIGINS"))
+strictAllowedOrigins = []
+if strictAllowedRaw != "" {
+    for _, origin := range str.SplitAndTrim(strictAllowedRaw, ",;") {
+        origin = str.ToLower(str.TrimSuffix(str.TrimSpace(origin), "/"))
+        if origin != "" { strictAllowedOrigins.Push(origin) }
+    }
+}
+originAllowed = func(raw) {
+    value = str.ToLower(str.TrimSpace(raw))
+    for _, origin := range strictAllowedOrigins {
+        if value == origin || str.HasPrefix(value, origin + "/") || str.HasPrefix(value, origin + "?") || str.HasPrefix(value, origin + "#") {
+            return true
+        }
+    }
+    return false
+}
+if len(strictAllowedOrigins) > 0 {
+    if (op == "open" || op == "tab_new") && url != "" && !originAllowed(url) {
+        die(sprintf("EG-HTP strict target-only mode blocked browser navigation to %v; allowed origins: %v", url, strictAllowedOrigins))
+    }
+    if op == "eval" && (str.Contains(str.ToLower(js), "http://") || str.Contains(str.ToLower(js), "https://")) {
+        die("EG-HTP strict target-only mode disables absolute URLs inside browser eval; use relative URLs against the already-open authorized target")
+    }
+}
+
+// Semantic operation status is independent of successful tool protocol completion.
+RESULT = {"operation": str.ToLower(op), "session": session, "operation_status": "completed", "retryable": false}
+operationError = func(format, args...) {
+    message = sprintf(format, args...)
+    RESULT["error"] = message
+    if RESULT["operation_status"] != "dialog_open" { RESULT["operation_status"] = "error" }
+    yakit.Error("%s", message)
+}
+
+// ========== Helper: get or open browser instance ==========
+getBrowser = func() {
+    b, err = browser.Get(browser.id(session))
+    if err != nil {
+        operationError("no browser instance found for session %v, use op=open first: %v", session, err)
+        return undefined, err
+    }
+    return b, nil
+}
+
+// ========== Helper: get current page from browser instance ==========
+getPage = func() {
+    b, err = getBrowser()
+    if err != nil {
+        return undefined, err
+    }
+    page, err = b.CurrentPage()
+    if err != nil {
+        operationError("no page found in session %v: %v", session, err)
+        return undefined, err
+    }
+    return page, nil
+}
+
+// ========== Helper: surface native alert/confirm/prompt to AI ==========
+reportPendingDialog = func(page) {
+    d, ok = page.GetPendingDialog()
+    if !ok || d == nil {
+        return false
+    }
+    RESULT["operation_status"] = "dialog_open"
+    RESULT["retryable"] = true
+    RESULT["dialog"] = {"type": d.Type, "message": d.Message}
+    RESULT["recovery_operation"] = "handle_dialog"
+    yakit.Info("*** NATIVE JAVASCRIPT DIALOG (page JS blocked until handled) ***")
+    yakit.Info("dialog_type: %v", d.Type)
+    yakit.Info("dialog_message: %v", d.Message)
+    yakit.Info("Required next step: op=handle_dialog action=accept|dismiss value=<text for prompt>")
+    yakit.Info("  alert   -> typically action=accept")
+    yakit.Info("  confirm -> action=accept (OK) or action=dismiss (Cancel) based on message")
+    yakit.Info("  prompt  -> action=accept value=<input text>")
+    return true
+}
+
+// ========== Helper: fail fast when native dialog blocks page JS ==========
+abortIfDialogBlocking = func(page, opName) {
+    d, ok = page.GetPendingDialog()
+    if !ok || d == nil {
+        return false
+    }
+    reportPendingDialog(page)
+    operationError("op=%v blocked: native javascript dialog is open — call op=handle_dialog first, then retry", opName)
+    return true
+}
+
+// ========== Browser installation check for open ==========
+effectiveExePath = ""
+   if str.ToLower(op) == "open" {
+       // Resolve effective Chrome path: explicit --exe-path > yakit "global-chrome-path" config > auto-detect
+       effectiveExePath = exePath
+       if effectiveExePath == "" {
+           effectiveExePath = db.GetKey("global-chrome-path")
+            // db.GetKey uses strconv.Unquote on the stored value. The frontend stores
+            // JSON.stringify(path) which adds an extra layer of quoting, so the unquoted
+            // result may still have literal double-quote characters around the path.
+            // Strip them so exec.Command gets the real filesystem path.
+            effectiveExePath = str.Trim(effectiveExePath, "\"")
+       }
+       // Only run the auto-detect installation check when no explicit path is configured;
+       // when a path is set (frontend config or --exe-path) let the launcher validate it.
+       if effectiveExePath == "" && !browser.HaveBrowserInstalled() {
+        operationError("No Chrome/Chromium browser found on this system. Please install Chrome or Chromium first. On macOS you can download from https://www.google.com/chrome/ or install via: brew install --cask google-chrome")
+        return
+    }
+}
+
+// ========== Op dispatch ==========
+switch str.ToLower(op) {
+
+case "open":
+    if url == "" {
+        operationError("op=open requires --url parameter")
+        return
+    }
+
+    isHeadless = str.ToLower(headless) != "no"
+    openOpts = [
+        browser.id(session),
+        browser.headless(isHeadless),
+        browser.timeout(float64(timeoutSeconds)),
+    ]
+    if effectiveExePath != "" {
+        openOpts = append(openOpts, browser.exePath(effectiveExePath))
+    }
+    b, err = browser.Open(openOpts...)
+    if err != nil {
+        operationError("failed to open browser: %v", err)
+        return
+    }
+    yakit.Info("browser opened, session=%v, headless=%v, exePath=%v", session, isHeadless, effectiveExePath)
+
+    page, err = b.Navigate(url)
+    if err != nil {
+        pageTmp, _ = b.CurrentPage()
+        if pageTmp != nil {
+            reportPendingDialog(pageTmp)
+        }
+        operationError("failed to navigate to %v: %v", url, err)
+        return
+    }
+    yakit.Info("navigated to %v", url)
+
+    if reportPendingDialog(page) { return }
+
+    // Only explicit SPA routes need rendering readiness. Zero interactive refs
+    // are valid for plain-text pages, and are not evidence of an incomplete load.
+    isSPA = str.Contains(url, "#/") || str.Contains(url, "#!/")
+    snap, err = page.Snapshot()
+    if err != nil {
+        operationError("auto-snapshot failed: %v", err)
+        return
+    }
+    if isSPA && snap.RefMap.Count() <= 0 {
+        waitErr = page.WaitFunction("document.querySelectorAll('input,select,textarea,button,[role=button],[role=textbox]').length > 0", 1)
+        if waitErr == nil {
+            snap, err = page.Snapshot()
+            if err != nil { operationError("snapshot after SPA rendering failed: %v", err); return }
+        } else {
+            if reportPendingDialog(page) { return }
+            yakit.Warn("SPA rendering wait ended: %v (initial snapshot retained)", waitErr)
+        }
+    }
+
+    snapText = snap.Text
+    if len(snapText) > 5000 {
+        snapText = snapText[:5000] + "\n... (truncated)"
+    }
+    yakit.Info("page opened and snapshot taken (%v nodes, %v refs):\n%v", snap.NodeCount, snap.RefMap.Count(), snapText)
+
+    reportPendingDialog(page)
+
+    // ========== 一次性页面侦察 (recon) ==========
+    // 在 open 时主动提取 title/url/forms/links/scripts/comments/text 概要，
+    // 一次调用即返回足够信息，避免 AI 为"看页面内容"反复调用 snapshot/get。
+    reconJS = "(function(){try{var t=document.title||\"\";var u=location.href||\"\";var h=document.documentElement?document.documentElement.outerHTML:\"\";var st=\"(rendered; no raw HTTP status in browser)\";var cm=[];var w=document.createTreeWalker(document.body||document.documentElement,NodeFilter.SHOW_COMMENT,null);var n;while((n=w.nextNode())){var x=(n.nodeValue||\"\").trim();if(x)cm.push(x);}if(cm.length>20)cm=cm.slice(0,20);var fs=Array.from(document.querySelectorAll(\"form\")).map(function(f){return{action:f.action||f.getAttribute(\"action\")||\"\",method:(f.method||\"\").toUpperCase(),fields:Array.from(f.querySelectorAll(\"input,select,textarea,button\")).map(function(el){return{tag:el.tagName.toLowerCase(),type:el.type||\"\",name:el.name||\"\",id:el.id||\"\",placeholder:el.placeholder||\"\"};})};});var lk=Array.from(document.querySelectorAll(\"a[href]\")).map(function(a){return a.getAttribute(\"href\");}).filter(function(h){return h&&h.indexOf(\"javascript:\")!==0;});var ul=Array.from(new Set(lk));if(ul.length>30)ul=ul.slice(0,30);var sc=Array.from(document.querySelectorAll(\"script[src]\")).map(function(s){return s.getAttribute(\"src\");});var mt=Array.from(document.querySelectorAll(\"meta\")).map(function(m){return(m.getAttribute(\"name\")||m.getAttribute(\"property\")||\"\")+\"=\"+(m.getAttribute(\"content\")||\"\");}).filter(function(x){return x!==\"=\";});var tx=(document.body?document.body.innerText:\"\").replace(/\\s+/g,\" \").trim();if(tx.length>600)tx=tx.slice(0,600)+\"...\";return JSON.stringify({title:t,url:u,httpStatus:st,htmlSize:h.length,comments:cm,forms:fs,links:ul,scripts:sc,metaTags:mt,textPreview:tx},null,2);}catch(e){return \"recon error: \"+e.message;}})()"
+    reconResult, reconErr = page.Evaluate(reconJS)
+    if reconErr != nil {
+        yakit.Warn("auto-recon eval failed: %v (snapshot info above is still valid)", reconErr)
+    } else {
+        reconStr = sprint(reconResult)
+        if len(reconStr) > 6000 {
+            reconStr = reconStr[:6000] + "\n... (recon truncated)"
+        }
+        yakit.Info("===== PAGE RECON (one-shot summary) =====\n%v\n===== END RECON =====", reconStr)
+        yakit.Info("TIP: This recon already contains title/url/forms/links/comments/text. Decide your next action from it; do NOT call op=get for html/text unless you need the full raw body.")
+    }
+
+    if snap.RefMap.Count() <= 0 {
+        yakit.Info("WARNING: snapshot returned 0 interactive element refs on this page.")
+        yakit.Info("This is common on SPA pages (Vue/React/Angular) where elements render asynchronously.")
+        yakit.Info("DO NOT retry snapshot -- use op=eval with JS to discover and interact with form fields:")
+        yakit.Info("IMPORTANT: If eval also returns 0 elements, the page may need more time to render.")
+        yakit.Info("  Step 1: op=wait wait-type=ms wait-value=3000  (wait for SPA rendering)")
+        yakit.Info("  Step 2: op=eval to discover form fields:")
+        yakit.Info("    JS: JSON.stringify(Array.from(document.querySelectorAll('input,select,textarea,button')).map(el=>({tag:el.tagName,type:el.type,name:el.name,id:el.id,placeholder:el.placeholder,selector:el.id?'#'+el.id:(el.name?el.tagName.toLowerCase()+\"[name='\"+el.name+\"']\":''),text:el.textContent.trim().slice(0,50)})))")
+        yakit.Info("  Step 3: use CSS selectors with op=fill and op=click, or do everything in ONE eval call.")
+    }
+
+case "snapshot":
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    snap, err = page.Snapshot()
+    if err != nil {
+        operationError("snapshot failed: %v", err)
+        return
+    }
+    snapText = snap.Text
+    if len(snapText) > 5000 {
+        snapText = snapText[:5000] + "\n... (truncated)"
+    }
+    yakit.Info("snapshot (%v nodes, %v refs):\n%v", snap.NodeCount, snap.RefMap.Count(), snapText)
+
+    if snap.RefMap.Count() <= 0 {
+        yakit.Info("WARNING: snapshot returned 0 interactive element refs.")
+        yakit.Info("This may be a SPA page where elements render asynchronously.")
+        yakit.Info("DO NOT retry snapshot immediately. Instead:")
+        yakit.Info("  Step 1: op=wait wait-type=ms wait-value=3000  (wait for SPA rendering)")
+        yakit.Info("  Step 2: op=eval to discover form fields:")
+        yakit.Info("    JS: JSON.stringify(Array.from(document.querySelectorAll('input,select,textarea,button')).map(el=>({tag:el.tagName,type:el.type,name:el.name,id:el.id,selector:el.id?'#'+el.id:(el.name?el.tagName.toLowerCase()+\"[name='\"+el.name+\"']\":''),text:el.textContent.trim().slice(0,50)})))")
+        yakit.Info("  Step 3: use CSS selectors with op=fill and op=click, or do everything in ONE eval call.")
+        yakit.Info("DO NOT call snapshot again -- use eval with JS instead.")
+    }
+
+case "click":
+    if target == "" {
+        operationError("op=click requires --target parameter (e.g. @e1 or CSS selector)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Click(target)
+    if err != nil {
+        operationError("click %v failed: %v", target, err)
+        return
+    }
+    yakit.Info("clicked %v (both @eN refs and CSS selectors like 'button[type=submit]' are supported as target)", target)
+    sleep(0.5)
+
+    // alert/confirm often appears right after submit click — surface to AI before eval/snapshot
+    if reportPendingDialog(page) {
+        yakit.Info("TIP: login/submit often triggers alert(). Read dialog_message, then op=handle_dialog action=accept before op=eval.")
+        return
+    }
+
+    // 点击后自动 snapshot 以获取新的引用
+    snap, snapErr = page.Snapshot()
+    if snapErr == nil {
+        snapText = snap.Text
+        if len(snapText) > 3000 {
+            snapText = snapText[:3000] + "\n... (truncated)"
+        }
+        yakit.Info("post-click snapshot (%v nodes, %v refs):\n%v", snap.NodeCount, snap.RefMap.Count(), snapText)
+    }
+
+case "fill":
+    if target == "" {
+        operationError("op=fill requires --target parameter (e.g. @e1 or CSS selector)")
+        return
+    }
+    if value == "" {
+        operationError("op=fill requires --value parameter")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Fill(target, value)
+    if err != nil {
+        operationError("fill %v failed: %v", target, err)
+        return
+    }
+    yakit.Info("filled %v with text (length=%v). Both @eN refs and CSS selectors (e.g. 'input[name=username]') work as target.", target, len(value))
+
+case "type":
+    if value == "" {
+        operationError("op=type requires --value parameter")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Type(value)
+    if err != nil {
+        operationError("type failed: %v", err)
+        return
+    }
+    yakit.Info("typed text at current focus (length=%v)", len(value))
+
+case "get":
+    if subop == "" {
+        operationError("op=get requires --subop parameter (title/url/html/text/cookies/dialog)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+
+    switch str.ToLower(subop) {
+    case "title":
+        title, err = page.Title()
+        if err != nil {
+            operationError("get title failed: %v", err)
+            return
+        }
+        yakit.Info("page title: %v", title)
+
+    case "url":
+        currentURL = page.URL()
+        yakit.Info("page url: %v", currentURL)
+
+    case "html":
+        html, err = page.HTML()
+        if err != nil {
+            operationError("get html failed: %v", err)
+            return
+        }
+        if len(html) > 10000 {
+            html = html[:10000] + "\n... (truncated, total " + sprint(len(html)) + " chars)"
+        }
+        yakit.Info("page html:\n%v", html)
+
+    case "text":
+        textResult, err = page.Evaluate("document.body.innerText")
+        if err != nil {
+            operationError("get text failed: %v", err)
+            return
+        }
+        textStr = sprint(textResult)
+        if len(textStr) > 5000 {
+            textStr = textStr[:5000] + "\n... (truncated)"
+        }
+        yakit.Info("page text:\n%v", textStr)
+
+    case "cookies":
+        cookies, err = page.GetCookies()
+        if err != nil {
+            operationError("get cookies failed: %v", err)
+            return
+        }
+        yakit.Info("cookies (%v):", len(cookies))
+        for _, c := range cookies {
+            yakit.Info("  %v=%v (domain=%v, path=%v)", c.Name, c.Value, c.Domain, c.Path)
+        }
+
+    case "dialog":
+        if !reportPendingDialog(page) {
+            yakit.Info("no pending javascript dialog")
+        }
+
+    default:
+        operationError("unknown get subop: %v (supported: title, url, html, text, cookies, dialog)", subop)
+    }
+
+case "handle_dialog":
+    if action == "" {
+        operationError("op=handle_dialog requires --action (accept|dismiss, aliases ok/cancel/yes/no)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    d, hasDialog = page.GetPendingDialog()
+    if !hasDialog || d == nil {
+        operationError("no pending javascript dialog on this page")
+        return
+    }
+    yakit.Info("handling dialog: type=%v message=%v action=%v value=%v", d.Type, d.Message, action, value)
+
+    act = str.ToLower(action)
+    accept = false
+    switch act {
+    case "accept", "ok", "yes", "true":
+        accept = true
+    case "dismiss", "cancel", "no", "false":
+        accept = false
+    default:
+        operationError("unknown action: %v (use accept or dismiss)", action)
+        return
+    }
+
+    err = page.HandleJavaScriptDialog(accept, value)
+    if err != nil {
+        operationError("handle_dialog failed: %v", err)
+        return
+    }
+    if accept {
+        yakit.Info("dialog handled: accepted (OK/Yes)")
+    } else {
+        yakit.Info("dialog handled: dismissed (Cancel/No)")
+    }
+    if value != "" {
+        yakit.Info("prompt input: %v", value)
+    }
+
+case "wait":
+    if waitType == "" {
+        operationError("op=wait requires --wait-type parameter (selector/visible/ms)")
+        return
+    }
+    if waitValue == "" {
+        operationError("op=wait requires --wait-value parameter")
+        return
+    }
+
+    switch str.ToLower(waitType) {
+    case "selector":
+        page, err = getPage()
+        if err != nil {
+            return
+        }
+        err = page.WaitSelector(waitValue)
+        if err != nil {
+            operationError("wait for selector %v failed: %v", waitValue, err)
+            return
+        }
+        yakit.Info("element matching %v appeared", waitValue)
+
+    case "visible":
+        page, err = getPage()
+        if err != nil {
+            return
+        }
+        err = page.WaitVisible(waitValue)
+        if err != nil {
+            operationError("wait for visible %v failed: %v", waitValue, err)
+            return
+        }
+        yakit.Info("element %v is now visible", waitValue)
+
+    case "ms":
+        ms = parseInt(waitValue)
+        if ms <= 0 {
+            operationError("invalid milliseconds value: %v", waitValue)
+            return
+        }
+        sleep(float64(ms) / 1000.0)
+        yakit.Info("waited %vms", ms)
+
+    // wait for text appear in html body
+    case "text":
+        page, err = getPage()
+        if err != nil {
+            return
+        }
+        err = page.WaitText(waitValue)
+        if err != nil {
+            operationError("wait for text %v failed: %v", waitValue, err)
+            return
+        }
+        yakit.Info("text %v is now in html body", waitValue)
+
+    // wait for js condition
+    case "js":
+        page, err = getPage()
+        if err != nil {
+            return
+        }
+        err = page.WaitFunction(waitValue)
+        if err != nil {
+            operationError("wait for js condition %v failed: %v", waitValue, err)
+            return
+        }
+        yakit.Info("js condition %v satisfied!", waitValue)
+
+
+    default:
+        operationError("unknown wait-type: %v (supported: selector, visible, ms, text, js)", waitType)
+    }
+
+case "screenshot":
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    imgData, err = page.Screenshot()
+    if err != nil {
+        operationError("screenshot failed: %v", err)
+        return
+    }
+
+    // 保存到临时文件
+    tmpFile, tmpErr = file.TempFileName("browser_screenshot_*.png")
+    if tmpErr != nil {
+        operationError("failed to create temp file: %v", tmpErr)
+        return
+    }
+    file.Save(tmpFile, imgData)~
+    yakit.Info("screenshot saved to %v (%v bytes)", tmpFile, len(imgData))
+
+    // Return the same capture through the typed media channel. Never take a
+    // second screenshot or send image bytes through observation logs.
+    RESULT = aiagent.ImageResult(imgData, "image/png", {
+        "operation": "screenshot",
+        "operation_status": "completed",
+        "retryable": false,
+        "session": session,
+        "path": tmpFile,
+    })~
+
+case "eval":
+    if js == "" {
+        operationError("op=eval requires --js parameter (JavaScript code)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    if abortIfDialogBlocking(page, "eval") {
+        return
+    }
+    result, err = page.Evaluate(js)
+    if err != nil {
+        operationError("eval failed: %v", err)
+        reportPendingDialog(page)
+        return
+    }
+    resultStr = sprint(result)
+    if len(resultStr) > 5000 {
+        resultStr = resultStr[:5000] + "\n... (truncated)"
+    }
+    yakit.Info("eval result:\n%v", resultStr)
+
+    // 检测 eval 结果中是否包含 "totalElements": 0 或 "elements": [] 的模式
+    if str.Contains(resultStr, `"totalElements": 0`) || str.Contains(resultStr, `"totalElements":0`) || str.Contains(resultStr, `"elements": []`) || str.Contains(resultStr, `"elements":[]`) {
+        yakit.Info("NOTE: eval found 0 elements. This is likely a SPA timing issue -- the page may still be rendering.")
+        yakit.Info("  Try: op=wait wait-type=ms wait-value=3000, then re-run this eval.")
+        yakit.Info("  Or use a self-retrying JS pattern:")
+        yakit.Info("    JS: (function poll(n){var els=document.querySelectorAll('input,button');if(els.length>0||n<=0)return JSON.stringify(Array.from(els).map(e=>({tag:e.tagName,name:e.name,id:e.id,type:e.type})));return new Promise(r=>setTimeout(()=>r(poll(n-1)),1000))})(5)")
+    } else {
+        yakit.Info("TIP: If the result contains CSS selectors (e.g. input[name='username'], #login-btn), use them directly:")
+        yakit.Info("  op=fill target='input[name=username]' value='admin'")
+        yakit.Info("  op=click target='button[type=submit]'")
+        yakit.Info("  Or do everything in a single op=eval call: fill fields + click submit via JS for maximum efficiency.")
+    }
+
+case "back":
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Back()
+    if err != nil {
+        operationError("back failed: %v", err)
+        return
+    }
+    yakit.Info("navigated back, current url: %v", page.URL())
+
+case "forward":
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Forward()
+    if err != nil {
+        operationError("forward failed: %v", err)
+        return
+    }
+    yakit.Info("navigated forward, current url: %v", page.URL())
+
+case "reload":
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Reload()
+    if err != nil {
+        operationError("reload failed: %v", err)
+        return
+    }
+    yakit.Info("page reloaded, current url: %v", page.URL())
+
+case "close":
+    err = browser.Close(browser.id(session))
+    if err != nil {
+        yakit.Warn("close session %v: %v (may already be closed)", session, err)
+    } else {
+        yakit.Info("browser session %v closed", session)
+    }
+
+case "tab_list":
+    b, err = getBrowser()
+    if err != nil {
+        return
+    }
+    tabs, err = b.ListTabs()
+    if err != nil {
+        operationError("list tabs failed: %v", err)
+        return
+    }
+    yakit.Info("tabs (%v):", len(tabs))
+    for _, tab := range tabs {
+        yakit.Info("  [%v] %v - %v", tab["index"], tab["url"], tab["title"])
+    }
+
+case "tab_new":
+    if url == "" {
+        operationError("op=tab_new requires --url parameter")
+        return
+    }
+    b, err = getBrowser()
+    if err != nil {
+        return
+    }
+    page, err = b.NewTab(url)
+    if err != nil {
+        operationError("new tab failed: %v", err)
+        return
+    }
+    yakit.Info("new tab opened: %v", url)
+
+    // 自动 snapshot
+    snap, snapErr = page.Snapshot()
+    if snapErr == nil {
+        snapText = snap.Text
+        if len(snapText) > 3000 {
+            snapText = snapText[:3000] + "\n... (truncated)"
+        }
+        yakit.Info("new tab snapshot (%v nodes, %v refs):\n%v", snap.NodeCount, snap.RefMap.Count(), snapText)
+
+        if snap.RefMap.Count() <= 0 {
+            yakit.Info("WARNING: snapshot returned 0 refs. Use op=eval with JS to discover elements instead of retrying snapshot.")
+        }
+    }
+
+case "tab_switch":
+    if tabIndex == "" {
+        operationError("op=tab_switch requires --tab-index parameter")
+        return
+    }
+    b, err = getBrowser()
+    if err != nil {
+        return
+    }
+    idx = parseInt(tabIndex)
+    page, err = b.SwitchTab(idx)
+    if err != nil {
+        operationError("switch to tab %v failed: %v", idx, err)
+        return
+    }
+    yakit.Info("switched to tab %v, url: %v", idx, page.URL())
+
+case "tab_close":
+    if tabIndex == "" {
+        operationError("op=tab_close requires --tab-index parameter")
+        return
+    }
+    b, err = getBrowser()
+    if err != nil {
+        return
+    }
+    idx = parseInt(tabIndex)
+    err = b.CloseTab(idx)
+    if err != nil {
+        operationError("close tab %v failed: %v", idx, err)
+        return
+    }
+    yakit.Info("tab %v closed", idx)
+
+case "drag":
+    // source 拖动来源
+    if source == "" {
+        operationError("op=drag requires --target parameter (e.g. @e1 or CSS selector)")
+        return
+    }
+    // source 拖动目标
+    if target == "" {
+        operationError("op=drag requires --target parameter (e.g. @e1 or CSS selector)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Drag(source, target)
+    if err != nil {
+        operationError("drag from %v to %v failed: %v", source, target, err)
+        return
+    }
+    yakit.Info("drag from %v to %v (both @eN refs and CSS selectors like 'button[type=submit]' are supported as target)", source, target)
+    sleep(0.5)
+
+    // 点击后自动 snapshot 以获取新的引用
+    snap, snapErr = page.Snapshot()
+    if snapErr == nil {
+        snapText = snap.Text
+        if len(snapText) > 3000 {
+            snapText = snapText[:3000] + "\n... (truncated)"
+        }
+        yakit.Info("post-click snapshot (%v nodes, %v refs):\n%v", snap.NodeCount, snap.RefMap.Count(), snapText)
+    }
+
+case "setfiles":
+    if target == "" {
+        operationError("op=setfiles requires --target parameter (e.g. @e1 or CSS selector)")
+        return
+    }
+    if value == "" {
+        operationError("op=setfiles requires --value parameter (e.g. /tmp/1.txt)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Upload(target, value)
+    if err != nil {
+        operationError("set %v upload file %v failed: %v", target, value, err)
+        return
+    }
+    yakit.Info("set %v upload file %v", target, value)
+
+case "hover":
+    if target == "" {
+        operationError("op=hover requires --target parameter (e.g. @e1 or CSS selector)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Hover(target)
+    if err != nil {
+        operationError("hover %v failed: %v", target, err)
+        return
+    }
+    yakit.Info("%v hovered", target)
+
+case "select":
+    if target == "" {
+        operationError("op=select requires --target parameter (e.g. @e1 or CSS selector)")
+        return
+    }
+    if value == "" {
+        operationError("op=select requires --value parameter (e.g. optionA)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Select(target, value)
+    if err != nil {
+        operationError("element %v select %v failed: %v", target, value, err)
+        return
+    }
+    yakit.Info("element %v %v selected", target, value)
+
+case "check":
+    if target == "" {
+        operationError("op=check requires --target parameter (e.g. @e1 or CSS selector)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Check(target)
+    if err != nil {
+        operationError("check %v failed: %v", target, err)
+        return
+    }
+    yakit.Info("%v checked", target)
+
+case "uncheck":
+    if target == "" {
+        operationError("op=uncheck requires --target parameter (e.g. @e1 or CSS selector)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.UnCheck(target)
+    if err != nil {
+        operationError("uncheck %v failed: %v", target, err)
+        return
+    }
+    yakit.Info("%v unchecked", target)
+
+case "scrollintoview":
+    if target == "" {
+        operationError("op=scrollintoview requires --target parameter (e.g. @e1 or CSS selector)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.ScrollIntoView(target)
+    if err != nil {
+        operationError("scrollintoview %v failed: %v", target, err)
+        return
+    }
+    yakit.Info("%v scrollintoview done", target)
+
+case "press":
+    // 支持功能键 例如f1-f12,enter,control/ctrl等
+    if value == "" {
+        operationError("op=press requires --value parameter (e.g. ctrl)")
+        return
+    }
+    page, err = getPage()
+    if err != nil {
+        return
+    }
+    err = page.Press(value)
+    if err != nil {
+        operationError("press %v failed: %v", value, err)
+        return
+    }
+    yakit.Info("press %v done", value)
+
+default:
+    operationError("unknown op: %v. Supported: open, snapshot, click, fill, type, get, wait, screenshot, eval, back, forward, reload, close, tab_list, tab_new, tab_switch, tab_close, drag, setfiles, hover, select, check, uncheck, scrollintoview, press, handle_dialog", op)
+}

@@ -1,0 +1,1022 @@
+package aireact
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/yaklang/yaklang/common/ai/aid/aicommon"
+	aicommon_testutil "github.com/yaklang/yaklang/common/ai/aid/aicommon/testutil"
+	"github.com/yaklang/yaklang/common/ai/aid/aiprojection"
+	"github.com/yaklang/yaklang/common/ai/aid/aitool"
+	"github.com/yaklang/yaklang/common/schema"
+	"github.com/yaklang/yaklang/common/utils"
+)
+
+func TestPromptManagerWithDynamicContextProvider(t *testing.T) {
+	// Track if the provider was called
+	providerCalled := false
+	providerCallCount := 0
+	var providerMutex sync.Mutex
+
+	// Create a mock context provider
+	mockProvider := func(config aicommon.AICallerConfigIf, emitter *aicommon.Emitter, key string) (string, error) {
+		providerMutex.Lock()
+		defer providerMutex.Unlock()
+
+		providerCalled = true
+		providerCallCount++
+
+		return fmt.Sprintf("Mock context from provider '%s' at %s", key, time.Now().Format("15:04:05")), nil
+	}
+
+	// Create ReAct instance with the dynamic context provider
+	react, err := NewTestReAct(
+		aicommon.WithDynamicContextProvider("test_provider", mockProvider),
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			// Mock AI response for testing
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	// Test the DynamicContext method
+	ctx := react.promptManager.DynamicContext()
+
+	// Verify the provider was called
+	providerMutex.Lock()
+	called := providerCalled
+	callCount := providerCallCount
+	providerMutex.Unlock()
+
+	if !called {
+		t.Fatal("Dynamic context provider was not called")
+	}
+
+	if callCount != 1 {
+		t.Fatalf("Expected provider to be called once, but was called %d times", callCount)
+	}
+
+	// Verify the context contains expected content
+	if ctx == "" {
+		t.Fatal("Dynamic context should not be empty")
+	}
+
+	if !utils.MatchAllOfSubString(ctx, "Mock context from provider", "test_provider") {
+		t.Fatalf("Dynamic context does not contain expected content. Got: %s", ctx)
+	}
+
+	t.Logf("Dynamic context: %s", ctx)
+}
+
+func TestPromptManager__MultipleProviders(t *testing.T) {
+	callCounts := make(map[string]int)
+	var countsMutex sync.Mutex
+
+	provider1 := func(config aicommon.AICallerConfigIf, emitter *aicommon.Emitter, key string) (string, error) {
+		countsMutex.Lock()
+		callCounts["provider1"]++
+		countsMutex.Unlock()
+		return "Context from provider 1", nil
+	}
+
+	provider2 := func(config aicommon.AICallerConfigIf, emitter *aicommon.Emitter, key string) (string, error) {
+		countsMutex.Lock()
+		callCounts["provider2"]++
+		countsMutex.Unlock()
+		return "Context from provider 2", nil
+	}
+
+	// Create ReAct instance with multiple providers
+	react, err := NewTestReAct(
+		aicommon.WithDynamicContextProvider("provider1", provider1),
+		aicommon.WithDynamicContextProvider("provider2", provider2),
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	// Call DynamicContext
+	ctx := react.promptManager.DynamicContext()
+
+	// Verify both providers were called
+	countsMutex.Lock()
+	if callCounts["provider1"] != 1 {
+		t.Fatalf("Provider1 should be called once, got %d", callCounts["provider1"])
+	}
+	if callCounts["provider2"] != 1 {
+		t.Fatalf("Provider2 should be called once, got %d", callCounts["provider2"])
+	}
+	countsMutex.Unlock()
+
+	// Verify context contains content from both providers
+	if !utils.MatchAllOfSubString(ctx, "Context from provider 1", "Context from provider 2") {
+		t.Fatalf("Dynamic context should contain content from both providers. Got: %s", ctx)
+	}
+
+	t.Logf("Dynamic context with multiple providers: %s", ctx)
+}
+
+func TestPromptManager__ErrorHandling(t *testing.T) {
+	// Provider that returns an error
+	errorProvider := func(config aicommon.AICallerConfigIf, emitter *aicommon.Emitter, key string) (string, error) {
+		return "", fmt.Errorf("mock provider error")
+	}
+
+	// Normal provider
+	normalProvider := func(config aicommon.AICallerConfigIf, emitter *aicommon.Emitter, key string) (string, error) {
+		return "Normal context", nil
+	}
+
+	react, err := NewTestReAct(
+		aicommon.WithDynamicContextProvider("error_provider", errorProvider),
+		aicommon.WithDynamicContextProvider("normal_provider", normalProvider),
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	// Call DynamicContext - should not panic even with error
+	ctx := react.promptManager.DynamicContext()
+
+	// Verify normal provider content is included
+	if !utils.MatchAllOfSubString(ctx, "Normal context") {
+		t.Fatalf("Normal provider content should be included despite error. Got: %s", ctx)
+	}
+
+	// Verify error is handled gracefully (should contain error message)
+	if !utils.MatchAllOfSubString(ctx, "Error getting context") {
+		t.Fatalf("Error should be handled gracefully. Got: %s", ctx)
+	}
+
+	t.Logf("Dynamic context with error handling: %s", ctx)
+}
+
+func TestPromptManager__InPromptGeneration(t *testing.T) {
+	providerCalled := false
+	var callMutex sync.Mutex
+
+	mockProvider := func(config aicommon.AICallerConfigIf, emitter *aicommon.Emitter, key string) (string, error) {
+		callMutex.Lock()
+		providerCalled = true
+		callMutex.Unlock()
+		return "Context for prompt generation", nil
+	}
+
+	react, err := NewTestReAct(
+		aicommon.WithDynamicContextProvider("prompt_test", mockProvider),
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	_, _, err = react.GetBasicPromptInfo(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	callMutex.Lock()
+	if !providerCalled {
+		t.Fatal("Dynamic context provider should be called during prompt generation")
+	}
+	callMutex.Unlock()
+
+	// Test other prompt generation methods
+	callMutex.Lock()
+	providerCalled = false
+	callMutex.Unlock()
+
+	_, _, err = react.promptManager.GenerateDirectlyAnswerPrompt("test query", nil)
+	if err != nil {
+		t.Fatalf("Failed to generate directly answer prompt: %v", err)
+	}
+
+	callMutex.Lock()
+	if !providerCalled {
+		t.Fatal("Dynamic context provider should be called during directly answer prompt generation")
+	}
+	callMutex.Unlock()
+
+	t.Log("Dynamic context provider correctly called during prompt generation")
+}
+
+func TestPromptManager_DynamicContextWithNonce_RendersPrevUserInputAITag(t *testing.T) {
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	react.config.SetUserInputHistory([]schema.AIAgentUserInputRecord{
+		{Round: 1, Timestamp: time.Date(2026, 3, 26, 10, 0, 0, 0, time.Local), UserInput: "first input"},
+		{Round: 2, Timestamp: time.Date(2026, 3, 26, 10, 5, 0, 0, time.Local), UserInput: "second input"},
+	})
+
+	nonce := "nonce1234"
+	ctx := react.promptManager.DynamicContextWithNonce(nonce)
+	if !utils.MatchAllOfSubString(ctx,
+		"<|PREV_USER_INPUT_"+nonce+"|>",
+		"<|PREV_USER_INPUT_END_"+nonce+"|>",
+		"Round 1",
+		"Round 2",
+		"Time:",
+		"first input",
+		"second input",
+	) {
+		t.Fatalf("dynamic context should contain PREV_USER_INPUT AITAG with history. Got:\n%s", ctx)
+	}
+	if strings.Contains(ctx, "[TRUNCATED_HEAD]") {
+		t.Fatalf("dynamic context should not be truncated for small history. Got:\n%s", ctx)
+	}
+	plainCtx := react.promptManager.DynamicContext()
+	if strings.Contains(plainCtx, "PREV_USER_INPUT_") {
+		t.Fatalf("plain dynamic context should not contain PREV_USER_INPUT AITAG. Got:\n%s", plainCtx)
+	}
+}
+
+func TestPromptManager_DynamicContextWithNonce_TruncatesPrevUserInputHistoryTo20K(t *testing.T) {
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	// Each "word_NNN " produces ~2 tokens. Need total > 20K tokens across both entries.
+	var oldParts []string
+	for i := 0; i < 15000; i++ {
+		oldParts = append(oldParts, fmt.Sprintf("old_%d", i))
+	}
+	oldPayload := "_old_marker " + strings.Join(oldParts, " ")
+	newPayload := strings.Repeat("B", 500) + " _new_marker"
+	react.config.SetUserInputHistory([]schema.AIAgentUserInputRecord{
+		{Round: 1, Timestamp: time.Date(2026, 3, 26, 10, 0, 0, 0, time.Local), UserInput: oldPayload},
+		{Round: 2, Timestamp: time.Date(2026, 3, 26, 10, 5, 0, 0, time.Local), UserInput: newPayload},
+	})
+
+	ctx := react.promptManager.DynamicContextWithNonce("cut9876")
+	if !strings.Contains(ctx, "[TRUNCATED_HEAD]") {
+		t.Fatalf("dynamic context should mark head truncation when history exceeds 20K. Got length=%d", len(ctx))
+	}
+	if strings.Contains(ctx, oldPayload) || strings.Contains(ctx, "_old_marker") {
+		t.Fatalf("oldest head content should be truncated from PREV_USER_INPUT block")
+	}
+	if !strings.Contains(ctx, "_new_marker") || !strings.Contains(ctx, "Round 2") {
+		t.Fatalf("latest history content should be preserved after truncation. Got:\n%s", ctx)
+	}
+}
+
+func TestPromptManager_GenerateDirectlyAnswerPrompt_UsesPromptSections(t *testing.T) {
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	prompt, nonce, err := react.promptManager.GenerateDirectlyAnswerPrompt("reply to this", nil)
+	if err != nil {
+		t.Fatalf("GenerateDirectlyAnswerPrompt failed: %v", err)
+	}
+
+	if !utils.MatchAllOfSubString(prompt,
+		aiprojection.CreateTemplate("<|AI_CACHE_SYSTEM_high-static|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_semi-dynamic-1|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_semi-dynamic-2|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_timeline-open|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_dynamic_"+nonce+"|>"),
+		"<|SCHEMA|>",
+		"<|USER_QUERY_"+nonce+"|>",
+		"<|FINAL_ANSWER_"+nonce+"|>",
+	) {
+		t.Fatalf("directly answer prompt should be composed by prompt sections. Got:\n%s", prompt)
+	}
+}
+
+func TestPromptManager_GenerateChangeAIBlueprintPrompt_UsesPromptSections(t *testing.T) {
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	forge := &schema.AIForge{ForgeName: "forge-alpha", Description: "alpha desc"}
+	prompt, err := react.promptManager.GenerateChangeAIBlueprintPrompt(
+		forge,
+		"* `forge-beta`: beta desc",
+		aitool.InvokeParams{"target": "example.com"},
+		"switch to a better blueprint",
+	)
+	if err != nil {
+		t.Fatalf("GenerateChangeAIBlueprintPrompt failed: %v", err)
+	}
+
+	if !utils.MatchAllOfSubString(prompt,
+		aiprojection.CreateTemplate("<|AI_CACHE_SYSTEM_high-static|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_semi-dynamic-1|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_semi-dynamic-2|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_timeline-open|>"),
+		"<|PROMPT_SECTION_dynamic_",
+		"# AI Blueprint Inventory",
+		"<|SCHEMA|>",
+		"Current AI Blueprint",
+		"forge-alpha",
+		"forge-beta",
+		"<|OLD_PARAMS_",
+	) {
+		t.Fatalf("change blueprint prompt should be composed by prompt sections. Got:\n%s", prompt)
+	}
+}
+
+func TestPromptManager_GenerateAIBlueprintForgeParamsPrompt_UsesPromptSections(t *testing.T) {
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	forge := &schema.AIForge{ForgeName: "test-forge", Description: "Test AI Forge for unit testing"}
+	prompt, err := react.promptManager.GenerateAIBlueprintForgeParamsPrompt(forge, `{"type":"object","properties":{"host":{"type":"string","description":"目标主机地址"}}}`)
+	if err != nil {
+		t.Fatalf("GenerateAIBlueprintForgeParamsPrompt failed: %v", err)
+	}
+
+	if !utils.MatchAllOfSubString(prompt,
+		aiprojection.CreateTemplate("<|AI_CACHE_SYSTEM_high-static|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_semi-dynamic-1|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_semi-dynamic-2|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_timeline-open|>"),
+		"<|PROMPT_SECTION_dynamic_",
+		"<|SCHEMA|>",
+		"Parameter Generation",
+		"Blueprint Description:",
+		"Blueprint Schema:",
+		"call-ai-blueprint",
+		"目标主机地址",
+		"test-forge",
+	) {
+		t.Fatalf("blueprint params prompt should be composed by prompt sections. Got:\n%s", prompt)
+	}
+}
+
+func TestPromptManager_WithTracedDynamicContextProvider(t *testing.T) {
+	callCount := 0
+	var countMutex sync.Mutex
+
+	mockProvider := func(config aicommon.AICallerConfigIf, emitter *aicommon.Emitter, key string) (string, error) {
+		countMutex.Lock()
+		callCount++
+		countMutex.Unlock()
+		return fmt.Sprintf("Traced content call #%d at %s", callCount, time.Now().Format("15:04:05")), nil
+	}
+
+	react, err := NewTestReAct(
+		aicommon.WithTracedDynamicContextProvider("traced_provider", mockProvider),
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	// First call - should not have diff
+	ctx1 := react.promptManager.DynamicContext()
+	if ctx1 == "" {
+		t.Fatal("Dynamic context should not be empty")
+	}
+
+	if !utils.MatchAllOfSubString(ctx1, "Traced content call #1", "traced_provider") {
+		t.Fatalf("First call context does not contain expected content. Got: %s", ctx1)
+	}
+
+	// Second call - should have diff
+	ctx2 := react.promptManager.DynamicContext()
+	if ctx2 == "" {
+		t.Fatal("Dynamic context should not be empty")
+	}
+
+	if !utils.MatchAllOfSubString(ctx2, "Traced content call #2", "traced_provider") {
+		t.Fatalf("Second call context does not contain expected content. Got: %s", ctx2)
+	}
+
+	// Second call should contain diff information
+	if !utils.MatchAllOfSubString(ctx2, "CHANGES_DIFF") {
+		t.Fatalf("Second call should contain diff information. Got: %s", ctx2)
+	}
+
+	t.Logf("First call context: %s", ctx1)
+	t.Logf("Second call context: %s", ctx2)
+}
+
+func TestPromptManager_WithMixedContextProviders(t *testing.T) {
+	regularCallCount := 0
+	tracedCallCount := 0
+	var regularMutex, tracedMutex sync.Mutex
+
+	regularProvider := func(config aicommon.AICallerConfigIf, emitter *aicommon.Emitter, key string) (string, error) {
+		regularMutex.Lock()
+		regularCallCount++
+		regularMutex.Unlock()
+		return "Regular provider content", nil
+	}
+
+	tracedProvider := func(config aicommon.AICallerConfigIf, emitter *aicommon.Emitter, key string) (string, error) {
+		tracedMutex.Lock()
+		tracedCallCount++
+		tracedMutex.Unlock()
+		return fmt.Sprintf("Traced provider content #%d", tracedCallCount), nil
+	}
+
+	react, err := NewTestReAct(
+		aicommon.WithDynamicContextProvider("regular", regularProvider),
+		aicommon.WithTracedDynamicContextProvider("traced", tracedProvider),
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	// First call
+	ctx1 := react.promptManager.DynamicContext()
+	if !utils.MatchAllOfSubString(ctx1, "Regular provider content", "Traced provider content #1") {
+		t.Fatalf("First call should contain content from both providers. Got: %s", ctx1)
+	}
+
+	// Second call
+	ctx2 := react.promptManager.DynamicContext()
+	if !utils.MatchAllOfSubString(ctx2, "Regular provider content", "Traced provider content #2") {
+		t.Fatalf("Second call should contain content from both providers. Got: %s", ctx2)
+	}
+
+	// Second call should contain diff for traced provider but not for regular provider
+	if !utils.MatchAllOfSubString(ctx2, "CHANGES_DIFF") {
+		t.Fatalf("Second call should contain diff information for traced provider. Got: %s", ctx2)
+	}
+
+	// Check call counts
+	regularMutex.Lock()
+	if regularCallCount != 2 {
+		t.Fatalf("Regular provider should be called twice, got %d", regularCallCount)
+	}
+	regularMutex.Unlock()
+
+	tracedMutex.Lock()
+	if tracedCallCount != 2 {
+		t.Fatalf("Traced provider should be called twice, got %d", tracedCallCount)
+	}
+	tracedMutex.Unlock()
+
+	t.Logf("First call context: %s", ctx1)
+	t.Logf("Second call context: %s", ctx2)
+}
+
+type promptFixtureForgeFactory struct {
+	aicommon.AIForgeFactory
+	forges []*schema.AIForge
+}
+
+func (f *promptFixtureForgeFactory) Query(context.Context, ...aicommon.ForgeQueryOption) ([]*schema.AIForge, error) {
+	return f.forges, nil
+}
+
+// TestPromptManager_AIForgeList verifies inventory rendering without requiring a
+// previously initialized user profile database. Rendering uses the real factory.
+func TestPromptManager_AIForgeList(t *testing.T) {
+	// 创建一个基本的 ReAct 实例来测试 AIForgeList 功能
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+	react.config.AiForgeManager = &promptFixtureForgeFactory{
+		AIForgeFactory: react.config.GetAIForgeManager(),
+		forges: []*schema.AIForge{{
+			ForgeName:        "hostscan",
+			ForgeVerboseName: "主机体检",
+			Description:      "专业的主机体检AI助手",
+		}},
+	}
+
+	// 获取可用的 AI Forge 列表
+	forgeList := react.promptManager.GetAvailableAIForgeBlueprints()
+
+	// 验证 Forge 列表不为空
+	if forgeList == "" {
+		t.Fatal("AI Forge List should not be empty")
+	}
+
+	// 专门测试 hostscan Forge（作为内置 aiforge 的代表）
+	if !utils.MatchAllOfSubString(forgeList, "hostscan") {
+		t.Fatal("AI Forge list should contain hostscan forge")
+	}
+
+	// 验证 hostscan 的描述信息
+	if !utils.MatchAllOfSubString(forgeList, "主机体检") {
+		t.Fatal("AI Forge list should contain hostscan verbose name '主机体检'")
+	}
+
+	// 验证 hostscan 的功能描述
+	if !utils.MatchAllOfSubString(forgeList, "专业的主机体检AI助手") {
+		t.Fatal("AI Forge list should contain hostscan description")
+	}
+
+	t.Logf("Successfully verified AI Forge List contains hostscan forge")
+}
+
+func TestPromptManager_GenerateVerificationPrompt_UsesPromptSections(t *testing.T) {
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+	// Specialized non-tool prompts must not inherit the promoted recent-tool
+	// cache even though it is part of the shared Timeline projection.
+	react.config.RecordRecentlyUsedTool(aitool.NewWithoutCallback(
+		"sealed_promoted_tool_must_not_leak",
+		aitool.WithDescription("sentinel sealed promoted tool"),
+		aitool.WithStringParam("value"),
+	))
+	react.config.GetTimeline().FreezeAll()
+	react.config.RecordRecentlyUsedTool(aitool.NewWithoutCallback(
+		"open_promoted_tool_must_not_leak",
+		aitool.WithDescription("sentinel open promoted tool"),
+		aitool.WithStringParam("value"),
+	))
+
+	prompt, nonce, err := react.promptManager.GenerateVerificationPrompt(
+		"请验证当前子任务是否完成",
+		true,
+		"tool executed: verify target",
+		"extra verification hint",
+	)
+	if err != nil {
+		t.Fatalf("GenerateVerificationPrompt failed: %v", err)
+	}
+
+	if !utils.MatchAllOfSubString(prompt,
+		aiprojection.CreateTemplate("<|AI_CACHE_SYSTEM_high-static|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_semi-dynamic-1|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_semi-dynamic-2|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_timeline-open|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_dynamic_"+nonce+"|>"),
+		"<|SCHEMA|>",
+		"<|USER_ORIGINAL_QUERY_"+nonce+"|>",
+		"<|INPUT_"+nonce+"|>",
+		"<|TODO_SNAPSHOT_"+nonce+"|>",
+		"<|ENHANCE_DATA_"+nonce+"|>",
+	) {
+		t.Fatalf("verification prompt should be composed by prompt sections. Got:\n%s", prompt)
+	}
+	for _, forbidden := range []string{"当前子任务已执行", "last iteration", "final iteration", "最后一次迭代", "最后一轮"} {
+		if strings.Contains(strings.ToLower(prompt), strings.ToLower(forbidden)) {
+			t.Fatalf("verification prompt must hide host iteration limits, found %q", forbidden)
+		}
+	}
+	if !utils.MatchAllOfSubString(prompt,
+		"语义停滞判定",
+		"调用次数多、轮次增加或耗时变长本身都不是重复证据",
+		"同一工具用于不同目标、参数 / payload、对照、假设、观察通道或独立复核属于有效探索",
+	) {
+		t.Fatalf("verification prompt must judge stalled execution by semantic information gain. Got:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "当前子任务已多次经过相似执行路径") {
+		t.Fatal("verification prompt must not infer semantic repetition from a host-side counter")
+	}
+}
+
+func TestPromptManager_GenerateIntervalReviewPrompt_UsesPromptSections(t *testing.T) {
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "decision": "continue"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+	react.AddToTimeline("interval-review", "timeline content for interval review")
+
+	tool := aitool.NewWithoutCallback(
+		"network_diagnose",
+		aitool.WithDescription("Collect network diagnostics"),
+		aitool.WithStringParam("target"),
+	)
+	prompt, err := react.promptManager.GenerateIntervalReviewPromptWithContext(
+		tool,
+		aitool.InvokeParams{"target": "127.0.0.1"},
+		[]byte("partial output"),
+		[]byte("warn line"),
+		time.Unix(0, 0),
+		1,
+		"expect structured diagnostics",
+	)
+	if err != nil {
+		t.Fatalf("GenerateIntervalReviewPromptWithContext failed: %v", err)
+	}
+
+	nonce := aicommon_testutil.MustExtractDynamicSectionNonce(t, prompt)
+	if !utils.MatchAllOfSubString(prompt,
+		aiprojection.CreateTemplate("<|AI_CACHE_SYSTEM_high-static|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_semi-dynamic-2|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_timeline-open|>"),
+		aiprojection.CreateTemplate("<|PROMPT_SECTION_dynamic_"+nonce+"|>"),
+		"<|SCHEMA|>",
+		"<|OUTPUT_EXAMPLE|>",
+		"network_diagnose",
+		"partial output",
+		"interval-toolcall-review",
+		"expect structured diagnostics",
+	) {
+		t.Fatalf("interval review prompt should be composed by prompt sections. Got:\n%s", prompt)
+	}
+}
+
+func TestGenerateIntervalReviewPrompt_IncludesConcreteStringGuidance(t *testing.T) {
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	tool := aitool.NewWithoutCallback(
+		"network_diagnose",
+		aitool.WithStringParam("target"),
+	)
+
+	prompt, err := react.promptManager.GenerateIntervalReviewPromptWithContext(
+		tool,
+		aitool.InvokeParams{"target": "127.0.0.1"},
+		[]byte("partial output"),
+		nil,
+		time.Unix(0, 0),
+		1,
+		"expect structured diagnostics",
+	)
+	if err != nil {
+		t.Fatalf("Failed to generate interval review prompt: %v", err)
+	}
+
+	if !utils.MatchAllOfSubString(
+		prompt,
+		"must be concrete natural-language strings",
+		"Do not copy schema metadata such as",
+		"Example valid response:",
+		`"progress_summary": "已完成网络接口、监听端口与路由配置的采集，正在补充协议与监控指标。"`,
+	) {
+		t.Fatalf("interval review prompt should contain anti-schema guidance and concrete example. Got:\n%s", prompt)
+	}
+}
+
+func TestGenerateIntervalReviewPrompt_UsesOnlyBoundedRecentTimeline(t *testing.T) {
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action":"interval-toolcall-review","decision":"continue"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	require.NoError(t, err)
+	react.AddToTimeline("note", "ANCIENT_INTERVAL_CONTEXT "+strings.Repeat("old ", 12000))
+	react.AddToTimeline("[LOOP_STALL_DETECTED]", "main loop has not advanced; waiting on tool")
+	react.AddToTimeline("note", "RECENT_INTERVAL_FACT")
+
+	tool := aitool.NewWithoutCallback(
+		"network_diagnose",
+		aitool.WithDescription(strings.Repeat("description ", 4000)),
+		aitool.WithStringParam("target"),
+	)
+	prompt, err := react.promptManager.GenerateIntervalReviewPromptWithContext(
+		tool,
+		aitool.InvokeParams{"target": strings.Repeat("127.0.0.1 ", 4000)},
+		[]byte(strings.Repeat("stdout ", 4000)),
+		[]byte(strings.Repeat("stderr ", 4000)),
+		time.Unix(0, 0),
+		1,
+		strings.Repeat("expectation ", 4000),
+	)
+	require.NoError(t, err)
+	require.Contains(t, prompt, "RECENT_INTERVAL_FACT")
+	require.NotContains(t, prompt, "ANCIENT_INTERVAL_CONTEXT")
+	require.NotContains(t, prompt, "Timeline Memory (Frozen)")
+	require.NotContains(t, prompt, "LOOP_STALL_DETECTED")
+	promptTokens := aicommon.MeasureTokens(prompt)
+	t.Logf("bounded interval-review prompt tokens: %d", promptTokens)
+	require.LessOrEqual(t, promptTokens, 9000)
+}
+
+func TestGenerateIntervalReviewPrompt_WithExtraPrompt(t *testing.T) {
+	extraPrompt := "interval-review-extra-" + utils.RandStringBytes(24)
+
+	react, err := NewTestReAct(
+		aicommon.WithToolCallIntervalReviewExtraPrompt(extraPrompt),
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	tool := aitool.NewWithoutCallback(
+		"network_diagnose",
+		aitool.WithStringParam("target"),
+	)
+
+	prompt, err := react.promptManager.GenerateIntervalReviewPromptWithContext(
+		tool,
+		aitool.InvokeParams{"target": "127.0.0.1"},
+		[]byte("partial output"),
+		nil,
+		time.Unix(0, 0),
+		1,
+		"expect structured diagnostics",
+	)
+	if err != nil {
+		t.Fatalf("Failed to generate interval review prompt: %v", err)
+	}
+
+	extraPromptBlock := aicommon_testutil.MustExtractAITagBlock(t, prompt, "EXTRA_PROMPT")
+	if extraPromptBlock.Body != extraPrompt {
+		t.Fatalf("interval review prompt should wrap extra prompt in EXTRA_PROMPT AITAG. Got:\n%s", prompt)
+	}
+}
+
+func TestGenerateIntervalReviewPrompt_GrepOmitsLongSearchHint(t *testing.T) {
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "decision": "continue"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	tool := aitool.NewWithoutCallback(
+		"grep",
+		aitool.WithStringParam("pattern"),
+	)
+	prompt, err := react.promptManager.GenerateIntervalReviewPromptWithContext(
+		tool,
+		aitool.InvokeParams{"pattern": "Runtime.exec", "path": "/repo"},
+		[]byte("=== Start Grep ==="),
+		nil,
+		time.Now().Add(-3*time.Minute),
+		2,
+		"",
+	)
+	if err != nil {
+		t.Fatalf("GenerateIntervalReviewPromptWithContext failed: %v", err)
+	}
+	require.NotContains(t, prompt, "LOOP_STALL_DETECTED")
+	require.NotContains(t, prompt, "start banner")
+}
+
+// TestPromptManager_GenerateAIBlueprintForgeParamsPrompt 测试 GenerateAIBlueprintForgeParamsPrompt 方法
+func TestPromptManager_GenerateAIBlueprintForgeParamsPrompt(t *testing.T) {
+	// 创建一个基本的 ReAct 实例来测试 GenerateAIBlueprintForgeParamsPrompt 方法
+	react, err := NewTestReAct(
+		aicommon.WithAICallback(func(i aicommon.AICallerConfigIf, r *aicommon.AIRequest) (*aicommon.AIResponse, error) {
+			rsp := i.NewAIResponse()
+			rsp.EmitOutputStream(bytes.NewBufferString(`{"@action": "object", "next_action": {"type": "directly_answer", "answer_payload": "test"}, "cumulative_summary": "test summary", "human_readable_thought": "test thought"}`))
+			rsp.Close()
+			return rsp, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create ReAct instance: %v", err)
+	}
+
+	// 创建测试用的 AIForge 实例
+	testAIForge := &schema.AIForge{
+		ForgeName:   "test-forge",
+		Description: "Test AI Forge for unit testing",
+	}
+
+	// 测试用例：基本功能测试
+	t.Run("BasicFunctionality", func(t *testing.T) {
+		// 定义一个简单的 schema
+		schema := `{
+			"type": "object",
+			"properties": {
+				"host": {
+					"type": "string",
+					"description": "目标主机地址"
+				},
+				"port": {
+					"type": "integer",
+					"description": "目标端口号"
+				}
+			},
+			"required": ["host"]
+		}`
+
+		// 调用 GenerateAIBlueprintForgeParamsPrompt 方法
+		prompt, err := react.promptManager.GenerateAIBlueprintForgeParamsPrompt(testAIForge, schema)
+		if err != nil {
+			t.Fatalf("Failed to generate AI blueprint forge params prompt: %v", err)
+		}
+
+		// 验证生成的内容不为空
+		if prompt == "" {
+			t.Fatal("Generated prompt should not be empty")
+		}
+
+		// 验证包含预期的模板内容
+		if !utils.MatchAllOfSubString(prompt, "Parameter Generation") {
+			t.Fatal("Generated prompt should contain Parameter Generation section")
+		}
+
+		if !utils.MatchAllOfSubString(prompt, "Blueprint Schema") {
+			t.Fatal("Generated prompt should contain Blueprint Schema section")
+		}
+
+		if !utils.MatchAllOfSubString(prompt, "call-ai-blueprint") {
+			t.Fatal("Generated prompt should contain call-ai-blueprint action")
+		}
+
+		// 验证包含传入的 schema
+		if !utils.MatchAllOfSubString(prompt, "目标主机地址") {
+			t.Fatal("Generated prompt should contain schema description")
+		}
+
+		// 验证包含 AIForge 的信息
+		if !utils.MatchAllOfSubString(prompt, "test-forge") {
+			t.Fatal("Generated prompt should contain forge name")
+		}
+
+		if !utils.MatchAllOfSubString(prompt, "Test AI Forge for unit testing") {
+			t.Fatal("Generated prompt should contain forge description")
+		}
+
+		t.Logf("Generated AI Blueprint Forge Params Prompt:\n%s", prompt)
+	})
+
+	// 测试用例：空 schema 测试
+	t.Run("EmptySchema", func(t *testing.T) {
+		prompt, err := react.promptManager.GenerateAIBlueprintForgeParamsPrompt(testAIForge, "")
+		if err != nil {
+			t.Fatalf("Failed to generate prompt with empty schema: %v", err)
+		}
+
+		if prompt == "" {
+			t.Fatal("Generated prompt with empty schema should not be empty")
+		}
+
+		// 验证仍然包含基本模板内容
+		if !utils.MatchAllOfSubString(prompt, "Parameter Generation") {
+			t.Fatal("Generated prompt should contain Parameter Generation section even with empty schema")
+		}
+
+		// 验证包含 AIForge 的信息
+		if !utils.MatchAllOfSubString(prompt, "test-forge") {
+			t.Fatal("Generated prompt should contain forge name even with empty schema")
+		}
+	})
+
+	// 测试用例：上下文信息集成测试
+	t.Run("ContextIntegration", func(t *testing.T) {
+		// 设置一些上下文信息
+		react.AddToTimeline("note", "Previous task summary")
+		react.currentIteration = 2
+		react.config.MaxIterationCount = 10
+
+		schema := `{"type": "object", "properties": {"test": {"type": "string"}}}`
+		prompt, err := react.promptManager.GenerateAIBlueprintForgeParamsPrompt(testAIForge, schema)
+		if err != nil {
+			t.Fatalf("Failed to generate prompt with context: %v", err)
+		}
+
+		// 验证包含上下文信息
+		if !utils.MatchAllOfSubString(prompt, "Previous task summary") {
+			t.Fatal("Generated prompt should contain cumulative summary")
+		}
+
+		if utils.MatchAllOfSubString(prompt, "2/10") {
+			t.Fatal("Generated prompt must not expose host iteration information")
+		}
+
+		// 验证包含 AIForge 的信息
+		if !utils.MatchAllOfSubString(prompt, "test-forge") {
+			t.Fatal("Generated prompt should contain forge name in context test")
+		}
+
+		t.Logf("Generated prompt with context:\n%s", prompt)
+	})
+
+	// 测试用例：不同的 AIForge 实例
+	t.Run("DifferentAIForge", func(t *testing.T) {
+		differentAIForge := &schema.AIForge{
+			ForgeName:   "hostscan-forge",
+			Description: "专业的主机体检AI助手",
+		}
+
+		schema := `{"type": "object", "properties": {"target": {"type": "string"}}}`
+		prompt, err := react.promptManager.GenerateAIBlueprintForgeParamsPrompt(differentAIForge, schema)
+		if err != nil {
+			t.Fatalf("Failed to generate prompt with different AIForge: %v", err)
+		}
+
+		// 验证包含正确的 AIForge 信息
+		if !utils.MatchAllOfSubString(prompt, "hostscan-forge") {
+			t.Fatal("Generated prompt should contain the different forge name")
+		}
+
+		if !utils.MatchAllOfSubString(prompt, "专业的主机体检AI助手") {
+			t.Fatal("Generated prompt should contain the different forge description")
+		}
+
+		t.Logf("Generated prompt with different AIForge:\n%s", prompt)
+	})
+}

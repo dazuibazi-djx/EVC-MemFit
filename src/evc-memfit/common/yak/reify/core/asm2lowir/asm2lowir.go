@@ -1,0 +1,628 @@
+// Package asm2lowir orchestrates the first representation layer: it asks an
+// architecture parser to decode machine code into LowIR, resolves function
+// boundaries from loader hints and symbols, and gives call targets their names.
+package asm2lowir
+
+import (
+	"context"
+	"fmt"
+	"sort"
+
+	"github.com/yaklang/yaklang/common/yak/reify/core"
+	sym "github.com/yaklang/yaklang/common/yak/reify/core/symbol"
+)
+
+// Result is one asm-to-LowIR conversion.
+type Result struct {
+	IR            *core.LowIR
+	Assembly      string
+	Diagnostics   []core.Diagnostic
+	Boundaries    []core.FunctionBoundary
+	BoundaryStats core.BoundaryStats
+}
+
+// Config controls Parse.
+type Config struct {
+	Region       *core.Region
+	Section      string
+	Function     string
+	All          bool
+	Exact        bool
+	WithAssembly bool
+	Syntax       core.AsmSyntax
+}
+
+// Option customizes Parse.
+type Option func(*Config)
+
+// WithRegion decodes one address range.
+func WithRegion(region core.Region) Option { return func(config *Config) { config.Region = &region } }
+
+// WithSection decodes one named executable section.
+func WithSection(name string) Option { return func(config *Config) { config.Section = name } }
+
+// WithFunction decodes one recovered function by symbol name.
+func WithFunction(name string) Option { return func(config *Config) { config.Function = name } }
+
+// WithAll decodes every executable section.
+func WithAll() Option { return func(config *Config) { config.All = true } }
+
+// WithExact decodes one region as exactly one function.
+func WithExact() Option { return func(config *Config) { config.Exact = true } }
+
+// WithAssembly collects decoded assembly text in the same pass.
+func WithAssembly() Option { return func(config *Config) { config.WithAssembly = true } }
+
+// WithAsmSyntax selects the assembly dialect.
+func WithAsmSyntax(syntax core.AsmSyntax) Option {
+	return func(config *Config) { config.Syntax = syntax }
+}
+
+func settings(options []Option) Config {
+	var result Config
+	for _, option := range options {
+		option(&result)
+	}
+	return result
+}
+
+// Parse decodes machine code into LowIR. Core only defines data; the parser
+// call, boundary discovery and symbol naming live here.
+func Parse(ctx context.Context, artifact *core.Artifact, options ...Option) (*Result, error) {
+	if artifact == nil {
+		return nil, fmt.Errorf("asm2lowir: nil artifact")
+	}
+	if artifact.Parser == nil {
+		return nil, fmt.Errorf("%w: %s", core.ErrNoParser, artifact.Target.Architecture)
+	}
+	if err := artifact.Parser.Check(artifact.Target); err != nil {
+		return nil, fmt.Errorf("parser %s: %w", artifact.Parser.Name(), err)
+	}
+	config := settings(options)
+	boundaries, stats, err := discover(artifact, config)
+	if err != nil {
+		return nil, err
+	}
+	if len(boundaries) == 0 {
+		return nil, fmt.Errorf("asm2lowir: no function boundaries")
+	}
+
+	result := &Result{Boundaries: boundaries, BoundaryStats: stats}
+	if artifact.Language != nil {
+		for _, note := range artifact.Language.Notes {
+			result.Diagnostics = append(result.Diagnostics, core.Diagnostic{Code: "language-limit", Message: note})
+		}
+	}
+	result.IR = &core.LowIR{Target: artifact.Target}
+	nextID := core.FunctionID(1)
+	for index, boundary := range boundaries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		size := boundaryRange(artifact, boundaries, index)
+		if size == 0 {
+			result.Diagnostics = append(result.Diagnostics, core.Diagnostic{
+				Code:    "empty-function",
+				Message: fmt.Sprintf("function at 0x%x has no file-backed bytes", boundary.Address),
+			})
+			continue
+		}
+		region, err := boundaryRegion(artifact, config.Region, boundary.Address, size)
+		if err != nil {
+			result.Diagnostics = append(result.Diagnostics, core.Diagnostic{
+				Code:    "boundary-region",
+				Message: fmt.Sprintf("%s at 0x%x: %v", boundary.Name, boundary.Address, err),
+			})
+			continue
+		}
+		reader, err := artifact.RegionReader(region)
+		if err != nil {
+			return nil, err
+		}
+		parsed, err := parseFunctionSafely(ctx, artifact.Parser, core.ParseRequest{
+			Target:       targetForBoundary(artifact.Target, boundary),
+			Address:      region.Address,
+			Reader:       reader,
+			Syntax:       config.Syntax,
+			WithAssembly: config.WithAssembly,
+			Relocations:  regionRelocations(artifact, region),
+		})
+		if err != nil {
+			// One undecodable function must not discard the whole image. Real
+			// binaries interleave literal pools, jump tables and padding with
+			// code, and a boundary can land on data.
+			result.Diagnostics = append(result.Diagnostics, core.Diagnostic{
+				Code:    "function-parse-error",
+				Message: fmt.Sprintf("function at 0x%x could not be decoded: %v", boundary.Address, err),
+			})
+			continue
+		}
+		if parsed == nil || parsed.IR == nil {
+			result.Diagnostics = append(result.Diagnostics, core.Diagnostic{
+				Code:    "function-empty",
+				Message: fmt.Sprintf("parser %s returned no LowIR for 0x%x", artifact.Parser.Name(), boundary.Address),
+			})
+			continue
+		}
+		if facts := languageFacts(artifact, boundary, parsed.IR); facts != nil {
+			for functionIndex := range parsed.IR.Functions {
+				parsed.IR.Functions[functionIndex].Facts = facts
+			}
+		}
+		for functionIndex := range parsed.IR.Functions {
+			function := &parsed.IR.Functions[functionIndex]
+			function.ID = nextID
+			nextID++
+			function.Address = boundary.Address
+			function.Size = size
+			function.Boundary = boundary.Source
+			if boundary.Name != "" {
+				function.Name = boundary.Name
+			}
+		}
+		if result.IR.Frame.StackPointer == "" {
+			// Without the facts a pass cannot name the stack and frame registers,
+			// cannot find the stack guard, and cannot bind the argument and return
+			// registers. They are the parser's, not a per-function result.
+			result.IR.Frame = parsed.IR.Frame
+			result.IR.Registers = parsed.IR.Registers
+			result.IR.Canary = parsed.IR.Canary
+		}
+		result.IR.Functions = append(result.IR.Functions, parsed.IR.Functions...)
+		result.Assembly += parsed.Assembly
+		result.Diagnostics = append(result.Diagnostics, parsed.Diagnostics...)
+	}
+	// The global pointer base is a symbol address, and only the artifact knows it.
+	if name := result.IR.Registers.GlobalPointerSymbol; name != "" && artifact.Image != nil {
+		if symbol, ok := artifact.Image.SymbolByName(name); ok {
+			result.IR.Registers.GlobalPointerAddress = symbol.Address
+		}
+	}
+	annotateSymbols(artifact, result.IR)
+	fillFunctionNames(result.IR)
+	if len(result.IR.Functions) == 0 {
+		return nil, fmt.Errorf("no instructions recovered from function boundaries")
+	}
+	if len(boundaries) > 1 {
+		result.Diagnostics = filterCrossFunctionDiagnostics(result.Diagnostics)
+	}
+	return result, nil
+}
+
+// regionRelocations returns the relocations that rewrite bytes inside one
+// region. A relocatable object leaves a PC-relative displacement zero, so a
+// parser needs these to recover the real branch target.
+func regionRelocations(artifact *core.Artifact, region core.Region) []core.Relocation {
+	if artifact == nil || artifact.Image == nil || len(artifact.Image.Relocations) == 0 {
+		return nil
+	}
+	end := region.Address + region.Size
+	var result []core.Relocation
+	for _, relocation := range artifact.Image.Relocations {
+		if relocation.Address < region.Address || relocation.Address >= end {
+			continue
+		}
+		if relocation.Value == 0 {
+			// An undefined symbol has no address yet; the call keeps its name.
+			continue
+		}
+		result = append(result, relocation)
+	}
+	return result
+}
+
+// languageFacts returns the per-function override a compiler layer supplies.
+// The override applies only to a function the layer recovered and did not mark
+// as platform convention: one address space holds cgo, assembly and ABI0
+// functions that keep the platform ABI even inside a Go image.
+func languageFacts(artifact *core.Artifact, boundary core.FunctionBoundary, ir *core.LowIR) *core.ArchFacts {
+	if artifact == nil || artifact.Language == nil || artifact.Language.ABI == nil || artifact.Image == nil {
+		return nil
+	}
+	applies := false
+	for _, entry := range artifact.Image.SymbolsAt(boundary.Address) {
+		if entry.Imported || entry.Kind != sym.SymbolFunction || entry.Source == "" || entry.Convention == sym.ConventionPlatform {
+			continue
+		}
+		applies = true
+	}
+	if !applies {
+		return nil
+	}
+	facts := ir.Facts()
+	facts.Registers = artifact.Language.ABI.Registers
+	if artifact.Language.ABI.NoCalleeSave {
+		// The language ABI keeps no ordinary callee-save integer registers. The
+		// frame pointer is still restored by its own prologue/epilogue rule.
+		facts.Frame.CalleeSaved = nil
+		if facts.Frame.FramePointer != "" {
+			facts.Frame.CalleeSaved = []string{facts.Frame.FramePointer}
+		}
+	}
+	return &facts
+}
+
+func discover(artifact *core.Artifact, config Config) ([]core.FunctionBoundary, core.BoundaryStats, error) {
+	hints := core.BoundaryHints{}
+	if artifact.Hints != nil {
+		hints = *artifact.Hints
+	}
+	if config.Function != "" {
+		explicitSize := uint64(0)
+		if artifact.Image != nil {
+			if entry, ok := artifact.Image.SymbolByName(config.Function); ok {
+				config.Function = entry.Name
+				explicitSize = entry.Size
+			}
+		}
+		// Prefer the boundary the parser discovered. It carries the aligned
+		// address and the execution mode, which a bare symbol value does not: on
+		// ARM a Thumb symbol is stored with the low bit set, and decoding from that
+		// address would start half an instruction early.
+		boundaries, stats := discoverWithParser(artifact, hints)
+		for _, boundary := range boundaries {
+			if boundary.Name == config.Function {
+				return []core.FunctionBoundary{boundary}, stats, nil
+			}
+		}
+		boundary, err := functionBoundary(artifact, config.Function)
+		if err != nil {
+			return nil, core.BoundaryStats{}, err
+		}
+		// An alias shares an address with a boundary the parser already
+		// classified, so inherit its mode and range instead of dropping them.
+		for _, existing := range boundaries {
+			if existing.Address == boundary.Address {
+				if existing.Mode != "" {
+					boundary.Mode = existing.Mode
+				}
+				if existing.Size > 0 && (boundary.Size == 0 || explicitSize == 0) {
+					boundary.Size = existing.Size
+				}
+				return []core.FunctionBoundary{boundary}, stats, nil
+			}
+		}
+		return []core.FunctionBoundary{boundary}, core.BoundaryStats{Symbol: 1}, nil
+	}
+	if config.Region != nil {
+		region := *config.Region
+		if config.Exact {
+			return []core.FunctionBoundary{{Address: region.Address, Size: region.Size, Source: core.BoundaryScan}}, core.BoundaryStats{}, nil
+		}
+		boundaries, stats := discoverWithParser(artifact, hints)
+		filtered := filterBoundaries(boundaries, region)
+		if len(filtered) > 0 {
+			return filtered, stats, nil
+		}
+		return []core.FunctionBoundary{{Address: region.Address, Size: region.Size, Source: core.BoundaryScan}}, stats, nil
+	}
+	if config.Section != "" {
+		region, err := sectionRegion(artifact, config.Section)
+		if err != nil {
+			return nil, core.BoundaryStats{}, err
+		}
+		boundaries, stats := discoverWithParser(artifact, hints)
+		if filtered := filterBoundaries(boundaries, region); len(filtered) > 0 {
+			return filtered, stats, nil
+		}
+		return []core.FunctionBoundary{{Address: region.Address, Size: region.Size, Source: core.BoundaryScan}}, stats, nil
+	}
+	if config.All {
+		boundaries, stats := discoverWithParser(artifact, hints)
+		if len(boundaries) > 0 {
+			return boundaries, stats, nil
+		}
+		return execSectionBoundaries(artifact), core.BoundaryStats{}, nil
+	}
+	return nil, core.BoundaryStats{}, fmt.Errorf("asm2lowir: no region, section or function selected")
+}
+
+// parseFunctionSafely decodes one function. A malformed instruction stream can
+// index outside its operands before the parser reports an error; the recovery
+// turns that into a diagnostic for this function instead of aborting the image.
+func parseFunctionSafely(ctx context.Context, parser core.Parser, request core.ParseRequest) (result *core.ParseResult, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			result = nil
+			err = fmt.Errorf("parser %s panicked: %v", parser.Name(), recovered)
+		}
+	}()
+	return parser.Parse(ctx, request)
+}
+
+func discoverWithParser(artifact *core.Artifact, hints core.BoundaryHints) ([]core.FunctionBoundary, core.BoundaryStats) {
+	discoverer, ok := artifact.Parser.(core.BoundaryDiscoverer)
+	if !ok {
+		return symbolBoundaries(artifact), core.BoundaryStats{}
+	}
+	result, err := discoverer.DiscoverBoundaries(artifact.Reader, hints, artifact.Image)
+	if err != nil {
+		return symbolBoundaries(artifact), core.BoundaryStats{}
+	}
+	return result.Functions, result.Stats
+}
+
+func symbolBoundaries(artifact *core.Artifact) []core.FunctionBoundary {
+	result := make([]core.FunctionBoundary, 0)
+	if artifact.Image == nil {
+		return result
+	}
+	for _, symbol := range artifact.Image.Symbols {
+		if symbol.Kind != sym.SymbolFunction || symbol.Imported {
+			continue
+		}
+		address := codeAddress(artifact.Target.Architecture, symbol.Address)
+		size := symbol.Size
+		if size == 0 {
+			size = inferredFunctionSize(artifact, symbol, address)
+		}
+		result = append(result, core.FunctionBoundary{
+			Address: address,
+			Size:    size,
+			Name:    symbol.Name,
+			Source:  core.BoundarySymbol,
+			Mode:    symbolMode(artifact.Target.Architecture, symbol.Address),
+		})
+	}
+	return result
+}
+
+func execSectionBoundaries(artifact *core.Artifact) []core.FunctionBoundary {
+	result := make([]core.FunctionBoundary, 0)
+	if artifact.Hints == nil {
+		return result
+	}
+	for _, region := range artifact.Hints.ExecSections {
+		result = append(result, core.FunctionBoundary{Address: region.Address, Size: region.Size, Source: core.BoundaryScan})
+	}
+	return result
+}
+
+func filterBoundaries(boundaries []core.FunctionBoundary, region core.Region) []core.FunctionBoundary {
+	end := region.Address + region.Size
+	result := make([]core.FunctionBoundary, 0, len(boundaries))
+	for _, boundary := range boundaries {
+		if boundary.Address < region.Address || boundary.Address >= end {
+			continue
+		}
+		if boundary.Size == 0 || boundary.Size > end-boundary.Address {
+			boundary.Size = end - boundary.Address
+		}
+		result = append(result, boundary)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Address < result[j].Address })
+	return result
+}
+
+func boundaryRegion(artifact *core.Artifact, scope *core.Region, address, size uint64) (core.Region, error) {
+	if scope != nil {
+		if address < scope.Address || size > scope.Size-(address-scope.Address) {
+			return core.Region{}, fmt.Errorf("asm2lowir: boundary 0x%x is outside the selected region", address)
+		}
+		return core.Region{Address: address, Offset: scope.Offset + (address - scope.Address), Size: size}, nil
+	}
+	return artifact.RegionAt(address, size)
+}
+
+func boundaryRange(artifact *core.Artifact, boundaries []core.FunctionBoundary, index int) uint64 {
+	boundary := boundaries[index]
+	if boundary.Size > 0 {
+		return boundary.Size
+	}
+	if index+1 < len(boundaries) {
+		return boundaries[index+1].Address - boundary.Address
+	}
+	if region := regionFor(artifact, boundary.Address); region != nil {
+		return region.Address + region.Size - boundary.Address
+	}
+	return 0
+}
+
+func regionFor(artifact *core.Artifact, address uint64) *core.Region {
+	if artifact.Hints == nil {
+		return nil
+	}
+	for index := range artifact.Hints.ExecSections {
+		region := &artifact.Hints.ExecSections[index]
+		if address >= region.Address && address-region.Address < region.Size {
+			return region
+		}
+	}
+	return nil
+}
+
+func functionBoundary(artifact *core.Artifact, name string) (core.FunctionBoundary, error) {
+	if artifact.Image == nil {
+		return core.FunctionBoundary{}, fmt.Errorf("function %q: artifact has no symbols", name)
+	}
+	for _, symbol := range artifact.Image.Symbols {
+		if symbol.Name != name && symbol.Mangled != name {
+			continue
+		}
+		if symbol.Kind != sym.SymbolFunction {
+			return core.FunctionBoundary{}, fmt.Errorf("symbol %q is not a function", name)
+		}
+		if symbol.Imported {
+			return core.FunctionBoundary{}, fmt.Errorf("function %q has no local body", name)
+		}
+		// A relocatable object places its first section at address zero, so a
+		// function value of zero is a real body. RegionAt rejects an address the
+		// image does not map.
+		address := codeAddress(artifact.Target.Architecture, symbol.Address)
+		size := symbol.Size
+		if size == 0 && artifact.Image != nil {
+			size = inferredFunctionSize(artifact, symbol, address)
+		}
+		return core.FunctionBoundary{
+			Address: address,
+			Size:    size,
+			Name:    symbol.Name,
+			Source:  core.BoundarySymbol,
+			Mode:    symbolMode(artifact.Target.Architecture, symbol.Address),
+		}, nil
+	}
+	return core.FunctionBoundary{}, fmt.Errorf("symbol %q does not exist", name)
+}
+
+func sectionRegion(artifact *core.Artifact, name string) (core.Region, error) {
+	if artifact.Image == nil {
+		return core.Region{}, fmt.Errorf("asm2lowir: artifact has no image")
+	}
+	if name == "" {
+		name = ".text"
+	}
+	for _, section := range artifact.Image.Sections {
+		if section.Name == name {
+			if section.FileSize == 0 {
+				return core.Region{}, fmt.Errorf("asm2lowir: section %q has no file data", name)
+			}
+			return artifact.RegionAt(section.VirtualAddress, section.FileSize)
+		}
+	}
+	return core.Region{}, fmt.Errorf("asm2lowir: section %q not found", name)
+}
+
+func filterCrossFunctionDiagnostics(diagnostics []core.Diagnostic) []core.Diagnostic {
+	filtered := make([]core.Diagnostic, 0, len(diagnostics))
+	for _, diagnostic := range diagnostics {
+		switch diagnostic.Code {
+		case "branch-target-outside-region", "lowir2ssa-incomplete-branch":
+			continue
+		default:
+			filtered = append(filtered, diagnostic)
+		}
+	}
+	return filtered
+}
+
+func fillFunctionNames(ir *core.LowIR) {
+	for index := range ir.Functions {
+		if ir.Functions[index].Name == "" {
+			ir.Functions[index].Name = fmt.Sprintf("sub_0x%x", ir.Functions[index].Address)
+		}
+	}
+}
+
+// Disassemble renders machine code as text. It uses the same boundary selection
+// as Parse and calls the parser's optional Disassembler per function.
+func Disassemble(ctx context.Context, artifact *core.Artifact, options ...Option) (*core.Disassembly, error) {
+	if artifact == nil {
+		return nil, fmt.Errorf("asm2lowir: nil artifact")
+	}
+	if artifact.Parser == nil {
+		return nil, fmt.Errorf("%w: %s", core.ErrNoParser, artifact.Target.Architecture)
+	}
+	disassembler, ok := artifact.Parser.(core.Disassembler)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", core.ErrNoDisassembler, artifact.Parser.Name())
+	}
+	if err := artifact.Parser.Check(artifact.Target); err != nil {
+		return nil, fmt.Errorf("parser %s: %w", artifact.Parser.Name(), err)
+	}
+	config := settings(options)
+	boundaries, _, err := discover(artifact, config)
+	if err != nil {
+		return nil, err
+	}
+	var text string
+	total := 0
+	diagnostics := make([]core.Diagnostic, 0)
+	for index, boundary := range boundaries {
+		size := boundaryRange(artifact, boundaries, index)
+		region, err := boundaryRegion(artifact, config.Region, boundary.Address, size)
+		if err != nil {
+			diagnostics = append(diagnostics, core.Diagnostic{Code: "boundary-region", Message: err.Error()})
+			continue
+		}
+		reader, err := artifact.RegionReader(region)
+		if err != nil {
+			return nil, err
+		}
+		result, err := disassembler.Disassemble(ctx, core.ParseRequest{
+			Target:  targetForBoundary(artifact.Target, boundary),
+			Address: region.Address,
+			Reader:  reader,
+			Syntax:  config.Syntax,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if result == nil {
+			continue
+		}
+		text += result.Text
+		total += result.Instructions
+		diagnostics = append(diagnostics, result.Diagnostics...)
+	}
+	if total == 0 {
+		return nil, fmt.Errorf("no instructions recovered from function boundaries")
+	}
+	if len(boundaries) > 1 {
+		diagnostics = filterCrossFunctionDiagnostics(diagnostics)
+	}
+	return &core.Disassembly{Text: text, Instructions: total, Diagnostics: diagnostics}, nil
+}
+
+// A single ARM image can contain functions in both ARM and Thumb mode.
+func targetForBoundary(target core.Target, boundary core.FunctionBoundary) core.Target {
+	if boundary.Mode != "" {
+		target.Mode = boundary.Mode
+	}
+	return target
+}
+
+// codeAddress clears the Thumb selector. An ARM symbol that names a Thumb
+// function stores its address with the low bit set, and the instruction stream
+// starts at the aligned address.
+func codeAddress(architecture core.Architecture, address uint64) uint64 {
+	if architecture == core.ArchARM {
+		return address &^ 1
+	}
+	return address
+}
+
+// symbolMode derives the per-function execution mode from a raw symbol value.
+// On 32-bit ARM, an odd function symbol address marks Thumb encoding.
+func symbolMode(architecture core.Architecture, address uint64) string {
+	if architecture == core.ArchARM && address&1 == 1 {
+		return "thumb"
+	}
+	return ""
+}
+
+func inferredFunctionSize(artifact *core.Artifact, symbol sym.Symbol, address uint64) uint64 {
+	if artifact == nil || artifact.Image == nil {
+		return 0
+	}
+	if address == symbol.Address {
+		return artifact.Image.InferredSymbolSize(symbol)
+	}
+	section, ok := artifact.Image.SectionAt(address)
+	if !ok {
+		return 0
+	}
+	limit := section.VirtualAddress + section.FileSize
+	if limit <= address {
+		limit = section.VirtualAddress + section.MemorySize
+	}
+	next := limit
+	for _, other := range artifact.Image.Symbols {
+		if other.Imported {
+			continue
+		}
+		otherAddr := other.Address
+		if other.Kind == sym.SymbolFunction {
+			otherAddr = codeAddress(artifact.Target.Architecture, other.Address)
+		}
+		if otherAddr <= address || otherAddr-section.VirtualAddress >= section.MemorySize {
+			continue
+		}
+		if otherAddr < next {
+			next = otherAddr
+		}
+	}
+	if next <= address {
+		return 0
+	}
+	return next - address
+}

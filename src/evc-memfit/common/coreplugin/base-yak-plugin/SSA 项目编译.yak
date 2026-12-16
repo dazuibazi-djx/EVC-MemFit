@@ -1,0 +1,123 @@
+yakit.AutoInitYakit()
+
+configJSON := cli.Text("config", cli.setRequired(true), cli.setVerboseName("SSA 配置"), cli.setHelp("SSA 项目的配置 JSON 字符串"))
+programNameFromParam := cli.Text("program_name", cli.setVerboseName("程序名称（可选）"), cli.setHelp("显式指定程序名称；不填则自动生成时间戳程序名"))
+baseProgramNameFromParam := cli.Text("base_program_name", cli.setVerboseName("基础程序名称（可选）"), cli.setHelp("显式指定增量编译的基础程序；不填则使用配置中的基础程序，配置也没有时自动以项目上一次编译的程序作为基础程序"))
+disableTimestampProgramName := cli.Bool("disable_timestamp_program_name", cli.setVerboseName("禁用程序名称时间戳（可选）"), cli.setHelp("默认 false；为 true 时不附加时间戳"))
+enableStructRule := cli.Bool("struct-rule", cli.setDefault(false), cli.setVerboseName("编译期语义检测"), cli.setHelp("默认关闭。仅编译；为 true 时才在编译单元上运行 struct 规则"))
+
+cli.check()
+
+yakit.Info("开始编译 SSA 项目")
+
+config, err = ssa.NewConfig(ssa.ModeAll, ssa.withJsonRawConfig(configJSON))
+if err != nil {
+    yakit.Error("创建配置失败: %v", err)
+    return
+}
+
+
+if config == nil {
+    yakit.Error("配置为空")
+    return
+}
+
+
+projectName = config.GetProjectName()
+projectID = config.GetProjectID()
+yakit.Info("项目名称: %s", projectName)
+yakit.Info("项目语言: %s", config.GetLanguage())
+
+// 重新编译（re_compile）与增量编译互相独立：re_compile 仅在全量编译时由后端清理同名旧程序数据（随 configJSON 透传生效）；
+// 增量编译是否启用、基础程序如何解析均与 re_compile 无关
+reCompile = config.GetCompileReCompile()
+if reCompile {
+    yakit.Info("已启用重新编译（re_compile）：全量编译时清理同名旧程序数据；不影响增量编译")
+}
+
+baseProgramName = programNameFromParam
+if baseProgramName == "" {
+    baseProgramName = projectName
+}
+if baseProgramName == "" {
+    baseProgramName = "default"
+}
+
+programName = baseProgramName
+if !disableTimestampProgramName {
+    // 按需附加时间戳，program_name 与时间戳开关解耦
+    currentTime = time.Now().Format("2006-01-02 15:04:05")
+    programName = sprintf("%s(%s)", baseProgramName, currentTime)
+}
+yakit.Info("程序名称: %s", programName)
+
+// 从配置中读取增量编译设置
+enableIncrementalCompile = config.GetEnableIncrementalCompile()
+baseProgramName = config.GetBaseProgramName()
+
+// 显式 CLI 参数的基础程序优先于配置；指定后自动启用增量编译
+// （与 ssa.withBaseProgramName 的语义一致：设置基础程序名即增量编译）
+if baseProgramNameFromParam != "" {
+    baseProgramName = baseProgramNameFromParam
+    if !enableIncrementalCompile {
+        enableIncrementalCompile = true
+        yakit.Info("显式指定了基础程序，自动启用增量编译")
+    }
+}
+
+// 通过 projectName 从数据库中获取最新的 program name
+lastProgramName = ""
+if projectName != "" {
+    lastProgramName, err = ssa.GetLatestProgramNameByProjectName(projectName)
+    if err != nil {
+        yakit.Warn("查询项目 %s 的最新程序名称失败: %v", projectName, err)
+    } else if lastProgramName != "" {
+        yakit.Info("从数据库查询到项目 %s 的最新程序名称: %s", projectName, lastProgramName)
+    } else {
+        yakit.Info("项目 %s 中没有已编译的程序", projectName)
+    }
+} else {
+    yakit.Warn("项目名称为空，跳过查询最新程序名称")
+}
+
+// 使用 withSetProgramName 覆盖 config 中可能存在的旧 program_names（同 project 多次编译时避免复用数据库中的旧 program）
+opts = [ssa.withProcess((msg, process) => {
+    yakit.SetProgressEx("compile", process)
+    yakit.Info("%s: %f", msg, process)
+}), ssa.withContext(context.Background()), ssa.withJsonRawConfig(configJSON), ssa.withSetProgramName(programName)]
+if enableStructRule {
+    opts = append(opts, ssa.withStructRule(true))
+    yakit.Info("已开启编译期语义检测（struct-rule）")
+}
+
+if enableIncrementalCompile {
+    opts = append(opts, ssa.withEnableIncrementalCompile(true))
+
+    // 基础程序自动解析：优先使用配置中显式指定的 baseProgramName，否则使用上一次编译的程序名称。
+    // 增量编译与重新编译（re_compile）无关：只要启用增量，就自动解析基础程序，不依赖 reCompile 开关。
+    if baseProgramName == "" && lastProgramName != "" {
+        baseProgramName = lastProgramName
+        yakit.Info("已启用增量编译，自动使用上一次编译的程序作为基础程序: %s", baseProgramName)
+    }
+
+    if baseProgramName != "" {
+        opts = append(opts, ssa.withBaseProgramName(baseProgramName))
+        yakit.Info("已启用增量编译，基础程序: %s", baseProgramName)
+    } else {
+        yakit.Info("已启用增量编译（第一次编译，将作为基础程序）")
+    }
+}
+
+progs, err = ssa.ParseProject(opts...)
+if err != nil {
+    yakit.Text("编译错误信息:\n" + err.Error())
+    yakit.Error("编译失败")
+    return
+}
+
+yakit.Info("编译完成")
+
+// 注意：不再需要更新 LastProgramName，因为现在直接通过 projectName 查询最新的 program
+// 编译完成后，最新的 program 会自动成为下次查询的结果
+
+yakit.Code(json.dumps({"program_name": programName}))

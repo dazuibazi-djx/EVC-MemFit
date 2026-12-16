@@ -1,0 +1,107 @@
+token = str.RandStr(16)
+prefix = "token=%#v" % token
+for index in 5 {
+    db.SetKey(f"${token}_${index+1}", 0)
+}
+
+yakit.AutoInitYakit();
+
+name = db.CreateTemporaryYakScript("mitm",  prefix + `
+yakit.AutoInitYakit();
+l = sync.NewLock()
+mirrorHTTPFlow = (isHttps, url, req, rsp, body) => {
+    l.Lock()
+    defer l.Unlock()
+    var key = f"${token}_1"
+    db.SetKey(key, atoi(db.GetKey(key))~ + 1)
+}
+
+mirrorNewWebsite = (https, url, req, rsp, body) => {
+    l.Lock()
+    defer l.Unlock()
+    var key = f"${token}_2"
+    db.SetKey(key, atoi(db.GetKey(key))~ + 1)
+}
+
+mirrorNewWebsitePath = (https, url, req, rsp, body) => {
+    l.Lock()
+    defer l.Unlock()
+    var key = f"${token}_3"
+    db.SetKey(key, atoi(db.GetKey(key))~ + 1)
+}
+
+mirrorNewWebsitePathParams = (https, url, req, rsp, body) => {
+    l.Lock()
+    defer l.Unlock()
+    var key = f"${token}_4"
+    db.SetKey(key, atoi(db.GetKey(key))~ + 1)
+}
+`)~
+defer db.DeleteYakScriptByName(name)
+
+
+name2 = db.CreateTemporaryYakScript("port-scan", prefix + `
+l = sync.NewLock()
+handle = (result) => {
+    l.Lock()
+    defer l.Unlock()
+    var key = f"${token}_5"
+    db.SetKey(key, atoi(db.GetKey(key))~ + 1)
+    yakit.Info("[mixcaller2] result : %s", result.Target)
+}
+`)~
+defer db.DeleteYakScriptByName(name2)
+
+
+caller = hook.NewMixPluginCaller()~
+die(caller.LoadPlugin(name))
+die(caller.LoadPlugin(name2))
+
+host, port = str.ParseStringToHostPort(getParam("VULINBOX"))~
+addr = f"${host}:${port}"
+
+// 去除外网依赖: 历史上第二个扫描目标用 www.xxxx.com, 它依赖外网 DNS/连接,
+// 在 CI 中不稳定, 会导致 port-scan 的 handle 少调一次, token_5 断言偶发失败.
+// 这里改用与 VULINBOX 指向同一本地监听、但主机名字符串不同的 altHost
+// (127.0.0.1 <-> localhost): 端口扫描必然命中 (本地 vulinbox 一定 open),
+// 且因 host 字符串不同会产生不同的 target hash, 维持"两个不同目标"的去重语义.
+// 关键词: mixcaller2 去外网依赖, target+port hash 去重, 本地等价主机名
+altHost = "localhost"
+if host == "localhost" {
+    altHost = "127.0.0.1"
+}
+altAddr = f"${altHost}:${port}"
+
+for url in [
+    f"https://${altAddr}/abc/14?a=2&&c=1",
+    f"https://${addr}/abc/",
+    f"https://${addr}/abc/12",
+    f"https://${addr}/abc/13",
+    f"https://${addr}/abc/14",
+    f"https://${addr}/abc/14?a=1",
+    f"https://${addr}/abc/14?a=1",
+    f"https://${addr}/abc/14?a=2",
+    f"https://${addr}/abc/14?a=2&&c=1",
+    f"https://${addr}/abc/14?a=2&&c=1",
+] {
+    isHttps, req = poc.ParseUrlToHTTPRequestRaw("GET", url)~
+    caller.MirrorHTTPFlow(isHttps, url, req, []byte(""), []byte(""))
+}
+
+
+caller.Wait()
+
+// 全部
+assert atoi(db.GetKey(f"${token}_1"))~ == 10,f"mirrorHTTPFlow: ${atoi(db.GetKey(f`${token}_1`))~}"
+// 新域名
+assert atoi(db.GetKey(f"${token}_2"))~ == 2,f"mirrorNewWebsite: ${atoi(db.GetKey(f`${token}_2`))~}"
+
+// 以“域名+路径”去重
+assert atoi(db.GetKey(f"${token}_3"))~ == 5,f"mirrorNewWebsitePath: ${atoi(db.GetKey(f`${token}_3`))~}"
+
+// path+query
+assert atoi(db.GetKey(f`${token}_4`))~ == 7, f"mirrorNewWebsitePathParams: ${atoi(db.GetKey(f`${token}_4`))~}"
+
+// target + port hash 过滤
+assert atoi(db.GetKey(f`${token}_5`))~ == 2, f"handle : ${atoi(db.GetKey(f`${token}_5`))~}"
+
