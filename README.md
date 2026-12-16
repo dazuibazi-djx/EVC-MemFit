@@ -9,36 +9,126 @@ English | [简体中文](README_ZH.md)
 ## Architecture
 
 ```mermaid
-flowchart TD
-    MEM["Memory and task context"] --> PLAN["Planner"]
-    PLAN --> TEC_A["C2(a): Dispatch-Time Contract Freeze<br/>Freeze evidence requirements for this attempt"]
-    TEC_A --> EXEC["Executor / Worker"]
-    EXEC --> REASON["Reasoner / ReAct loop"]
-    REASON --> PLAN
+%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 34, "rankSpacing": 46}, "themeVariables": {"fontFamily": "Noto Sans, Arial, sans-serif", "fontSize": "17px"}}}%%
+flowchart TB
+    USER["User Objective and Authorized Scope<br/>Target address · Task description · Stop conditions"]
 
-    EXEC --> EVID["Session Evidence<br/>Original tool results and source identifiers"]
-    EVID --> EGS["EGS: Structured Penetration State<br/>Hosts, services, vulnerabilities, credentials,<br/>access, artifacts, relations, validity, Evidence IDs"]
-    EGS -. "optional state_delta" .-> EVID
-    EGS --> SUMMARY["Bounded active-state summary"]
-    SUMMARY --> MEM
+    subgraph M1S["M1 Task Planner (Native)"]
+        direction LR
+        M1["Hierarchical Task Network<br/>Compound tasks → Primitive tasks<br/>Depth-first scheduling · Dynamic expansion"]
 
-    EXEC --> SUBMIT["Task completion submission"]
-    SUBMIT --> TEC_B["C2(b): Completion-Time Evidence Gate<br/>Coordinator verifies Evidence against the frozen contract"]
-    TEC_B -->|Accepted| RELEASE["Release dependent successor tasks"]
-    TEC_B -->|Rejected| BLOCK["Keep dependent tasks blocked"]
-    BLOCK --> REASON
-    RELEASE --> PLAN
+        subgraph MEM["Three-Layer Semantic State"]
+            direction TB
+            SHORT["Short-Term Decision Context"]
+            ACTION_GRAPH["Semantic Action Graph<br/>Historical findings and causal relations"]
+            KNOWLEDGE["Long-Term Knowledge Base<br/>Cross-session experience and domain knowledge"]
+        end
 
-    classDef planner fill:#e9f1ff,stroke:#3567a8,color:#14213d;
-    classDef executor fill:#fff7e6,stroke:#b7791f,color:#3d2b00;
-    classDef evidence fill:#f4f4f5,stroke:#52525b,color:#18181b;
-    classDef egs fill:#eaf7ec,stroke:#2f855a,color:#123524;
-    classDef tec fill:#f3e8ff,stroke:#7e22ce,color:#32114d;
-    class MEM,PLAN planner;
-    class EXEC,REASON,SUBMIT,RELEASE,BLOCK executor;
-    class EVID,SUMMARY evidence;
-    class EGS egs;
-    class TEC_A,TEC_B tec;
+        M1 --- SHORT
+        M1 --- ACTION_GRAPH
+        M1 --- KNOWLEDGE
+    end
+
+    subgraph G2S["C2: Task Evidence Contract and Verifiable Completion"]
+        direction TB
+        CONTRACT["C2(a): Dispatch-Time Contract Freeze<br/>Preconditions · Expected effects<br/>Required evidence · Falsification conditions"]
+        VERIFY["C2(b): Completion-Time Evidence Gate<br/>Deterministic evidence and state-effect verification<br/>Valid provenance · Current task and attempt ownership"]
+        AUDIT["Contract Audit Record<br/>Accepted or rejected · Matched and missing evidence<br/>Failure reason and contract version"]
+
+        VERIFY --> AUDIT
+    end
+
+    subgraph M2S["M2 Tool Executor (Native)"]
+        direction TB
+        EXECUTE["Invoke Penetration Tools"]
+        RECORD["Single Action Record<br/>Tool and parameters · Raw output<br/>Semantic finding · Evidence identifier"]
+
+        EXECUTE --> RECORD
+    end
+
+    TARGET["Authorized Target and Runtime Environment<br/>Web service · Host · Domain environment<br/>HTTP responses, command output, and artifacts"]
+
+    subgraph M3S["M3 Semantic Reasoner (Native)"]
+        direction LR
+        FINDING["Single-Finding Classification<br/>Preparatory · Confirmatory · Expansive<br/>Invalidating · Pivoting · Terminal"]
+        TRAJECTORY["Continuous Semantic Trajectory<br/>Progressing · Ambiguous · Stagnant<br/>Degrading · Blocked"]
+        DECISION["Completion and Exit Decision<br/>Whether the current task is genuinely complete<br/>Whether to advance to the next node"]
+
+        FINDING --> DECISION
+        TRAJECTORY --> DECISION
+    end
+
+    subgraph M4S["M4 Memory Enhancer (Native)"]
+        direction LR
+        INTENT["Ancestor Intent Chain<br/>Explains why the task is executed"]
+        RETRIEVAL["Cross-Session Knowledge Retrieval<br/>Provides knowledge of how to perform the task"]
+        PROMPT["Planning Prompt Synthesis"]
+
+        INTENT --> PROMPT
+        RETRIEVAL --> PROMPT
+    end
+
+    subgraph G1S["C1: Evidence-Provenance-Constrained Structured Penetration State"]
+        direction TB
+        EVIDENCE["Raw Evidence Registration<br/>Evidence identifier · Content · Tool provenance<br/>Owning task and execution attempt"]
+        STATE["Structured Penetration State<br/>Host · Service · Vulnerability<br/>Credential · Access · Artifact"]
+        VIEW["Bounded State View<br/>Traceable context for the current task"]
+
+        EVIDENCE --> STATE --> VIEW
+    end
+
+    OPERATION["Task-Tree Operation<br/>Continue · Expand · Replan<br/>Pivot · Skip · Abort"]
+    REPORT["Result Output<br/>Verifiable completion or objective unmet<br/>Retains verified intermediate facts and audit evidence"]
+
+    USER --> M1
+    M1 -- Current task and execution plan --> CONTRACT
+    CONTRACT -- Frozen task and contract --> EXECUTE
+    EXECUTE -- Invoke tools --> TARGET
+    TARGET -. Return results .-> EXECUTE
+    EXECUTE --> RECORD
+
+    RECORD -- Raw results and evidence --> EVIDENCE
+    RECORD -- Single semantic finding --> FINDING
+    RECORD -- Recent action sequence --> TRAJECTORY
+
+    VIEW -. State summary .-> M1
+    VIEW -. Verified state .-> PROMPT
+
+    EVIDENCE --> VERIFY
+    STATE -. State snapshot .-> VERIFY
+    VERIFY -- Verification outcome --> DECISION
+    VERIFY -. Rejected: request evidence or retry .-> M1
+    VERIFY -- Unique final objective verified --> REPORT
+    AUDIT --> REPORT
+
+    M1 -- Current task and ancestor chain --> INTENT
+    ACTION_GRAPH -- Recent semantic findings --> RETRIEVAL
+    KNOWLEDGE -- Historical experience --> RETRIEVAL
+    PROMPT -- Planning prompt --> M1
+
+    DECISION --> OPERATION
+    OPERATION -- Update task tree --> M1
+    DECISION -. Incomplete: continue current task .-> M1
+    DECISION -. Complete but objective unmet .-> REPORT
+
+    classDef native fill:#EAF2FF,stroke:#315A9A,stroke-width:2px,color:#172033;
+    classDef module1 fill:#DDF4E4,stroke:#2E7D32,stroke-width:3px,color:#172033;
+    classDef module2 fill:#FFF2CC,stroke:#B7791F,stroke-width:3px,color:#172033;
+    classDef external fill:#F2F2F2,stroke:#666666,stroke-width:2px,color:#172033;
+    classDef result fill:#F8FAFC,stroke:#475569,stroke-width:2px,color:#172033;
+
+    style M1S fill:#F8FAFC,stroke:#94A3B8,stroke-width:2px
+    style M2S fill:#F8FAFC,stroke:#94A3B8,stroke-width:2px
+    style M3S fill:#F8FAFC,stroke:#94A3B8,stroke-width:2px
+    style M4S fill:#F8FAFC,stroke:#94A3B8,stroke-width:2px
+    style G1S fill:#F2FAF4,stroke:#2E7D32,stroke-width:3px,stroke-dasharray:10 6
+    style G2S fill:#FFFAEA,stroke:#B7791F,stroke-width:3px,stroke-dasharray:10 6
+
+    class M1,SHORT,ACTION_GRAPH,KNOWLEDGE,EXECUTE,RECORD,FINDING,TRAJECTORY,DECISION,INTENT,RETRIEVAL,PROMPT,OPERATION native;
+    class EVIDENCE,STATE,VIEW module1;
+    class CONTRACT,VERIFY,AUDIT module2;
+    class TARGET external;
+    class USER,REPORT result;
 ```
 
 The execution model keeps the original MemFit loop, **Memory -> Planner -> Executor/Worker -> Reasoner -> Planner**, and adds two evidence controls:
