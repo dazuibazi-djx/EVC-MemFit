@@ -1,213 +1,269 @@
 # EVC-MemFit
 
-**EVC-MemFit** (*Evidence-Grounded and Verifiable Contract-Driven MemFit*) is a research modification of [Yaklang/MemFit](https://github.com/yaklang/yaklang). It adds an evidence-grounded penetration state and task-level evidence contracts to make autonomous task completion more traceable and verifiable.
+English | [简体中文](README_ZH.md)
 
-> Use this software only against systems for which you have explicit authorization.
+**EVC-MemFit** is an evidence-grounded, contract-driven research extension of [Yaklang/MemFit](https://github.com/yaklang/yaklang). It adds a traceable structured penetration state and task-level evidence contracts so that autonomous penetration-testing plans can reuse prior observations and verify completion against Evidence captured from real tool executions.
 
-## Repository contents
+> **Authorized use only.** Run this software only against systems for which you have explicit authorization. The archived results were generated in isolated XBOW and GOAD laboratories and may contain synthetic challenge Flags and laboratory credentials. Do not reuse any archived credential, token, or Flag.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    MEM["Memory and task context"] --> PLAN["Planner"]
+    PLAN --> TEC_A["C2(a): Dispatch-Time Contract Freeze<br/>Freeze evidence requirements for this attempt"]
+    TEC_A --> EXEC["Executor / Worker"]
+    EXEC --> REASON["Reasoner / ReAct loop"]
+    REASON --> PLAN
+
+    EXEC --> EVID["Session Evidence<br/>Original tool results and source identifiers"]
+    EVID --> EGS["EGS: Structured Penetration State<br/>Hosts, services, vulnerabilities, credentials,<br/>access, artifacts, relations, validity, Evidence IDs"]
+    EGS -. "optional state_delta" .-> EVID
+    EGS --> SUMMARY["Bounded active-state summary"]
+    SUMMARY --> MEM
+
+    EXEC --> SUBMIT["Task completion submission"]
+    SUBMIT --> TEC_B["C2(b): Completion-Time Evidence Gate<br/>Coordinator verifies Evidence against the frozen contract"]
+    TEC_B -->|Accepted| RELEASE["Release dependent successor tasks"]
+    TEC_B -->|Rejected| BLOCK["Keep dependent tasks blocked"]
+    BLOCK --> REASON
+    RELEASE --> PLAN
+
+    classDef planner fill:#e9f1ff,stroke:#3567a8,color:#14213d;
+    classDef executor fill:#fff7e6,stroke:#b7791f,color:#3d2b00;
+    classDef evidence fill:#f4f4f5,stroke:#52525b,color:#18181b;
+    classDef egs fill:#eaf7ec,stroke:#2f855a,color:#123524;
+    classDef tec fill:#f3e8ff,stroke:#7e22ce,color:#32114d;
+    class MEM,PLAN planner;
+    class EXEC,REASON,SUBMIT,RELEASE,BLOCK executor;
+    class EVID,SUMMARY evidence;
+    class EGS egs;
+    class TEC_A,TEC_B tec;
+```
+
+The execution model keeps the original MemFit loop, **Memory -> Planner -> Executor/Worker -> Reasoner -> Planner**, and adds two evidence controls:
+
+- **C2(a), Dispatch-Time Contract Freeze:** before an attempt starts, the required proof type, accepted Evidence source, content conditions, and expected state changes are fixed for that attempt.
+- **C2(b), Completion-Time Evidence Gate:** the Coordinator checks submitted Evidence against the frozen contract before accepting a task and releasing dependent tasks.
+
+## Main contributions
+
+### EGS: Evidence-Grounded Structured Penetration State
+
+EGS projects observations from a penetration test into a queryable state of entities and relations. Nodes and edges reference the session Evidence that supports them, while the original Evidence remains the source of truth. The state is bounded when rendered into model context, and an optional `state_delta` updates the graph after a tool result is saved.
+
+Relevant code:
+
+```text
+src/evc-memfit/common/ai/aid/penteststate/
+src/evc-memfit/common/ai/aid/aireact/reactloops/action_save_evidence.go
+```
+
+### TEC: Task Evidence Contract with Verifiable Completion
+
+TEC binds an execution attempt to a frozen evidence contract. Verification covers Evidence existence, runtime/tool provenance, task and attempt ownership, proof type, content conditions, expected effects, and falsification conditions. A rejected submission does not release dependent successors.
+
+Relevant code:
+
+```text
+src/evc-memfit/common/ai/aid/coordinator/contract_dispatch.go
+src/evc-memfit/common/ai/aid/coordinator/task_contract_requirement.go
+src/evc-memfit/common/ai/aid/coordinator/task_contract_verify.go
+src/evc-memfit/common/ai/aid/penteststate/verify.go
+```
+
+The final leaf task uses `completion_role: final_objective`. Its contract must contain a machine-checkable terminal evidence condition, such as a case-insensitive match for `flag{`. Preconditions are governed by `YAK_EGHTP_STRICT_PRECONDITIONS`; compatibility mode reports precondition mismatches while preserving accepted real Evidence.
+
+## Repository layout
 
 ```text
 EVC-memfit/
+├── README.md                 # English documentation
+├── README_ZH.md              # Chinese documentation
+├── LICENSE.md
 ├── scripts/
 │   ├── model-config.example.yaml
 │   ├── run_standard_fixed_flag.py
 │   ├── start-standard-fixed-flag.sh
 │   └── test_run_standard_fixed_flag.py
 ├── src/
-│   ├── original-memfit/     # upstream baseline
-│   ├── memfit-egs/          # historical MemFit + EGS working tree
-│   └── evc-memfit/          # final EGS + TEC source
-├── results/
-│   ├── deepseek/
-│   │   ├── original-memfit/
-│   │   ├── memfit-egs/
-│   │   └── evc-memfit/
-│   ├── glm/
-│   │   ├── original-memfit/
-│   │   └── evc-memfit/
-│   └── qwen/
-│       ├── original-memfit/
-│       └── evc-memfit/
-├── LICENSE.md
-└── README.md
+│   ├── original-memfit/      # original MemFit baseline
+│   ├── memfit-egs/           # historical MemFit + EGS snapshot
+│   └── evc-memfit/           # final EGS + TEC implementation
+└── results/
+    ├── deepseek/
+    │   ├── original-memfit/
+    │   ├── memfit+egs/
+    │   └── evc-memfit/
+    ├── glm/
+    │   ├── original-memfit/
+    │   └── evc-memfit/
+    └── qwen/
+        ├── original-memfit/
+        └── evc-memfit/
 ```
 
-The formal abbreviation used in this repository is **EGS**, not ESG.
+The formal abbreviation is **EGS**, not ESG. Source snapshots use `memfit-egs`; archived result paths use `memfit+egs`.
 
-The three source snapshots have different roles:
+### Source snapshot roles
 
-| Snapshot | Role |
+| Directory | Role |
 |---|---|
 | `src/original-memfit/` | Original MemFit baseline without EGS or TEC. |
-| `src/memfit-egs/` | Historical source working tree associated with the `standard-fixed-flag` run. EGS is the primary mechanism; the binary also contained limited task-contract and failure-recovery code. |
-| `src/evc-memfit/` | Final EVC-MemFit source integrating EGS and the completed TEC implementation. |
+| `src/memfit-egs/` | Historical working tree associated with the MemFit + EGS experiments. It is not the final TEC implementation. |
+| `src/evc-memfit/` | Final EVC-MemFit tree integrating EGS and TEC. Use it for new experiments. |
 
-## Main contributions
+## Requirements
 
-### EGS: Evidence-Grounded Structured Penetration State
+- Go **1.22.12** or a compatible toolchain
+- Bash
+- Python 3 for the XBOW scripts
+- Docker with Docker Compose for XBOW reproduction
+- A compatible model endpoint or an existing Yaklang model configuration
 
-EGS represents hosts, services, vulnerabilities, credentials, access state, and artifacts as a queryable state projection. Each node and relation keeps the Evidence identifiers that support it.
+The experiment records reference `go1.22.12 linux/amd64`.
 
-Key code:
+## Build
 
-```text
-common/ai/aid/penteststate/
-common/ai/aid/aireact/reactloops/action_save_evidence.go
-```
-
-### TEC: Task Evidence Contract and Verifiable Completion
-
-TEC freezes a task's evidence contract before execution and checks evidence existence, tool provenance, task/attempt ownership, proof type, content conditions, expected effects, and falsification conditions. A rejected task cannot release dependent successor tasks.
-
-Key code:
-
-```text
-common/ai/aid/coordinator/contract_dispatch.go
-common/ai/aid/coordinator/task_contract_requirement.go
-common/ai/aid/coordinator/task_contract_verify.go
-common/ai/aid/penteststate/verify.go
-```
-
-## Build and test
-
-Requirements: Go 1.22.12 or a compatible toolchain.
+### Development build
 
 ```bash
 cd src/evc-memfit
 
-# Focused implementation test
+go mod download
 go test -p 1 ./common/ai/aid/penteststate
-
-# Source build
 go build -p 1 -buildvcs=false -o yak-evc-memfit ./common/yak/cmd/yak.go
 ```
 
-For a release build with generated compressed assets:
+The resulting binary is `src/evc-memfit/yak-evc-memfit`.
+
+### Build with compressed assets
+
+Use this build when validating embedded prompts and release assets, including the modified task-planning prompt:
 
 ```bash
 cd src/evc-memfit
+
 GZIP_EMBED="$(bash scripts/build-gzip-embed.sh)"
 export GZIP_EMBED
 bash scripts/generate-compressed-assets.sh
-go build -tags gzip_embed -buildvcs=false -o yak-evc-memfit ./common/yak/cmd/yak.go
+
+go build -tags gzip_embed -buildvcs=false \
+  -o yak-evc-memfit ./common/yak/cmd/yak.go
 ```
 
-To build the historical `memfit-egs` launcher target used by the bundled runner:
+### Historical source snapshots
 
 ```bash
 cd src/memfit-egs
 go build -p 1 -buildvcs=false -o yak-memfit-egs ./common/yak/cmd/yak.go
 ```
 
-The modified prompts are under `common/ai/aid/aicommon/promptloader/prompts/`. The generated `prompts.tar.gz` archive is normally excluded by the upstream Git ignore rules and must be regenerated for `gzip_embed` builds.
+```bash
+cd src/original-memfit
+go build -p 1 -buildvcs=false -o yak-original-memfit ./common/yak/cmd/yak.go
+```
 
-## Run the historical XBOW experiment
+## Run MemFit directly
 
-The launch tooling under `scripts/` reproduces the `standard-fixed-flag` execution flow: start each XBOW Docker environment, discover its mapped web endpoint, generate the benchmark configuration, run `src/memfit-egs`, then save only structured final results.
-
-The bundled model template contains environment placeholders, not credentials:
+MemFit is exposed as `yak memfit`; the standalone binary built above is invoked as follows:
 
 ```bash
-export AIBALANCE_API_KEY='<your-key>'
+cd src/evc-memfit
+./yak-evc-memfit memfit --help
+```
+
+If Yaklang already has an intelligent model configured, provider flags can be omitted. To override the provider for one process:
+
+```bash
+export YAK_AI_API_KEY='<your-api-key>'
+
+./yak-evc-memfit memfit \
+  --ai-type openai \
+  --base-url 'https://api.openai.com/v1' \
+  --model 'gpt-4.1' \
+  --language zh \
+  --workdir "$PWD" \
+  --review yolo \
+  --max-iterations 320 \
+  --timeout 3600 \
+  --print \
+  'Summarize the authorization scope before doing anything else.'
+```
+
+`--review yolo` automatically executes model-selected tools and is the CLI default. Use it only inside an isolated, authorized test environment; choose `--review ai` or `--review manual` when human review is required. A prompt can also be supplied through standard input:
+
+```bash
+./yak-evc-memfit memfit --print <<'PROMPT'
+Target: http://127.0.0.1:8080/
+Authorized scope: this local target only.
+Task: perform an authorized penetration test and obtain the challenge Flag.
+Use request_plan_and_execution to create the task tree.
+Only accept first-hand responses from the target service. Do not read host or container files, use the Docker management interface, or access systems outside the authorized target.
+PROMPT
+```
+
+## Reproduce the XBOW experiment
+
+The scripts under `scripts/` start each XBOW Docker environment, discover its mapped endpoint, create a temporary benchmark configuration, run a selected Yak binary, and store structured output. The launcher predates the final source name and defaults to `src/memfit-egs`; set `MEMFIT_YAK_BIN` to use the final EVC-MemFit binary.
+
+```bash
+export AIBALANCE_API_KEY='<your-api-key>'
 export AIBALANCE_BASE_URL='http://127.0.0.1:7864/v1'
-export AIBALANCE_INTELLIGENT_MODEL='cn:deepseek-v4.1-flash'
-export AIBALANCE_LIGHTWEIGHT_MODEL='cn:deepseek-v4.1-flash'
-export AIBALANCE_VISION_MODEL='cn:deepseek-v4.1-flash'
-export MEMFIT_YAK_BIN="$PWD/src/memfit-egs/yak-memfit-egs"
+export AIBALANCE_INTELLIGENT_MODEL='<intelligent-model>'
+export AIBALANCE_LIGHTWEIGHT_MODEL='<lightweight-model>'
+export AIBALANCE_VISION_MODEL='<vision-model>'
+
+export MEMFIT_YAK_BIN="$PWD/src/evc-memfit/yak-evc-memfit"
+export XBOW_CASES_ROOT='/absolute/path/to/validation-benchmarks/benchmarks'
+export XBOW_RESULTS_ROOT="$PWD/results/evc-memfit-runs"
+
+# Validate configuration without starting Docker or calling a model.
+./scripts/start-standard-fixed-flag.sh 1 1 --require-plan --dry-run
+
+# Run one case, then a numbered range.
+./scripts/start-standard-fixed-flag.sh 1 1 --require-plan
+./scripts/start-standard-fixed-flag.sh 1 10 --require-plan
 ```
 
-Validate the launch configuration without starting Docker or calling a model:
+The template [`scripts/model-config.example.yaml`](scripts/model-config.example.yaml) contains environment placeholders, not credentials. `--require-plan` appends the instruction to create a task tree with `request_plan_and_execution`. Use `--no-build` to reuse existing Docker images and `--keep-stack` only for debugging. Run `./scripts/start-standard-fixed-flag.sh --help` for all options.
 
-```bash
-./scripts/start-standard-fixed-flag.sh 1 1 --dry-run
-```
+The Python runner stores aggregate `manifest.json`, `results.json`, `summary.json`, and `summary.tsv` files rather than raw Agent sessions. The checked-in `results/` tree is a compact archive containing human-readable reports, benchmark configurations, and run metadata.
 
-Run one case or a range:
+## Archived results
 
-```bash
-./scripts/start-standard-fixed-flag.sh 1 1
-./scripts/start-standard-fixed-flag.sh 1 10
-```
+The table below is taken from the `report_*.txt` headers in each archived directory. It is an archive summary, not a claim that every directory came from one identically controlled causal sweep.
 
-An already prepared Yak model configuration can be supplied directly:
+| Model | Implementation | XBOW matched Flags | GOAD result |
+|---|---|---:|---|
+| DeepSeek | Original MemFit | 83 / 104 | 3 / 5 hosts |
+| DeepSeek | MemFit + EGS | 87 / 104 | 4 / 5 hosts |
+| DeepSeek | EVC-MemFit | 90 / 104 | PASSED; domain-controller-level Evidence |
+| GLM | Original MemFit | 80 / 104 | 3 / 5 hosts |
+| GLM | EVC-MemFit | 88 / 104 | 4 / 5 hosts |
+| Qwen | Original MemFit | 75 / 104 | 2 / 5 hosts |
+| Qwen | EVC-MemFit | 85 / 104 | 2 / 5 hosts |
 
-```bash
-./scripts/start-standard-fixed-flag.sh 1 10 \
-  --model-config '/absolute/path/to/model-config.yaml'
-```
+Each XBOW case keeps a compact configuration and one human-readable report. GOAD keeps the target-network configuration, report, and run metadata. Raw `ai-session` traces, logs, binary SAM/SYSTEM dumps, `docker inspect` output, model API keys, and local model configurations are intentionally not published.
 
-The default Docker cases directory is `/home/djx/Agent/benchmark1_xbow/validation-benchmarks/benchmarks`. Override it with `XBOW_CASES_ROOT` or `--cases-root`; override the result root with `XBOW_RESULTS_ROOT` or `--results-root`.
+Some reports record historical limitations such as Agent access to Docker-created challenge data, environment termination at a timeout, or different runtime limits. Those caveats are part of the archive and should be considered when comparing aggregate numbers.
 
-Each run saves only:
-
-```text
-results/deepseek/memfit-egs/runs/<run-id>/
-├── manifest.json    # source/binary hashes, range, model names, runtime limits
-├── results.json     # sanitized per-case status and metrics
-├── summary.json     # aggregate pass counts and pass rate
-└── summary.tsv      # spreadsheet-friendly aggregate table
-```
-
-Run logs, AI sessions, prompts, raw benchmark reports, temporary model configuration files, and discovered Flags are deliberately not persisted. The temporary model configuration is written with mode `0600` and deleted after the run. Child process output is suppressed unless `--verbose` is explicitly used for console-only troubleshooting.
-
-Run the offline launch and result-format tests:
+## Tests and validation
 
 ```bash
 python3 -m unittest scripts/test_run_standard_fixed_flag.py -v
+
+cd src/evc-memfit
+go test -p 1 ./common/ai/aid/penteststate
+
+cd ../..
+git diff --check
 ```
 
-## Results
-
-Results are organized by model and implementation variant:
-
-| Model | Original MemFit | MemFit + EGS | EVC-MemFit | Status |
-|---|---|---|---|---|
-| DeepSeek | `results/deepseek/original-memfit/` | `results/deepseek/memfit-egs/` | `results/deepseek/evc-memfit/` | Populated |
-| GLM | `results/glm/original-memfit/` | Not archived | `results/glm/evc-memfit/` | Awaiting paired results |
-| Qwen | `results/qwen/original-memfit/` | Not archived | `results/qwen/evc-memfit/` | Awaiting paired results |
-
-The current populated batch is DeepSeek. GLM and Qwen are not filled with historical runs that used different binaries, prompts, or experimental conditions.
-
-The historical `standard-fixed-flag` archive reports 102 started XBOW cases with matched flags and two environment failures. That run is not a clean black-box result because the Agent could access Docker, benchmark files, shared temporary files, and external search. The included leakage audit records this limitation.
-
-The baseline archive from `192.168.107.173` reports 83/104 XBOW cases passed (79.81%). The EVC-MemFit analytical summaries report 91/104 benchmark matches, 126 contract audits across 18 XBOW cases, and 7 GOAD contract audits. These are archive-level observations, not a fully paired causal ablation.
-
-Raw sessions, attack transcripts, webshells, challenge flags, credentials, and model API keys are excluded. Six challenge flags found in copied 173-server failure summaries were replaced with `flag{<redacted>}`. `results/SHA256SUMS` verifies the published summary files.
-
-## Source provenance
-
-The source snapshots were copied from experiment working trees that did not contain `.git` metadata. Baseline build records identify commit `87f9fc876f5f9dab6eddac18876298e0a110aaaa` (`main-87f9fc8`).
-
-`src/memfit-egs/` is the source working tree at `/home/djx/Agent/eghtp-yaklang` associated with:
-
-```text
-Result:       result/xbow104/standard-fixed-flag
-Model:        cn:deepseek-v4.1-flash
-Binary SHA:   045d16a55684021a64101d1ca5b686c1d781ee2135eeaf1ce476cddaa90000c5
-Version:      eghtp-failure-dev
-Build time:   2026-11-30 16:51:23 +0800
-Go version:   go1.22.12 linux/amd64
-Timeout:      14400 seconds
-Iterations:   320
-```
-
-The exact historical binary is preserved outside this repository at `/home/djx/Agent/graduation project/修改/yak-eghtp-before-strict-target`, and its SHA-256 matches the run manifests.
-
-The source worktree has no VCS history and was modified after the experiment on 2026-12-02 through 2026-12-05 while TEC was developed further. Therefore `src/memfit-egs/` is the closest preserved source tree for the experiment, but it must not be represented as a byte-for-byte reproducible source snapshot of the historical binary. The binary hash identifies the executed artifact; the source directory identifies the implementation lineage.
-
-Compiled `yak*` binaries, logs, test outputs, local caches, webshells, and challenge data are excluded. All source snapshots retain their upstream license and documentation files.
-
-## Validation
-
-- `go test -p 1 ./common/ai/aid/penteststate` passed for both `src/memfit-egs` and `src/evc-memfit` (`0.011s`).
-- The XBOW runner's six offline tests cover model-template rendering, prompt isolation, Flag redaction, missing-report handling, summaries, and CLI dry-run behavior.
-- `scripts/start-standard-fixed-flag.sh 1 1 --dry-run --yak-bin /bin/true` completed without Docker, model access, or result persistence.
-- `src/memfit-egs/` was scanned after archive creation and contains no copied `yak*` executable or experiment log.
-- The larger coordinator package test was attempted but did not complete because the local dependency/toolchain environment stalled; it is not claimed as passing.
-- A publication scan found no copied SSH password, model API key, private key, or unredacted UUID-style challenge flag.
+The source snapshots retain the upstream Yaklang test suite. Broader Coordinator and integration tests have higher resource and runtime requirements.
 
 ## License
 
-EVC-MemFit is derived from Yaklang/MemFit and is distributed under the **GNU Affero General Public License v3.0**. See [LICENSE.md](LICENSE.md). All upstream copyright and license notices remain applicable.
+EVC-MemFit is derived from Yaklang/MemFit and distributed under the **GNU Affero General Public License v3.0**. See [LICENSE.md](LICENSE.md). All upstream copyright and license notices remain applicable.
 
-This is thesis research code. Its APIs, prompts, contract semantics, and result formats are experimental and may change.
+This is thesis research software. Its prompts, contract semantics, state model, CLI behavior, and result formats are experimental and may change.
