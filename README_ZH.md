@@ -2,175 +2,151 @@
 
 [English](README.md) | 简体中文
 
-**EVC-MemFit** 是一个基于 [Yaklang/MemFit](https://github.com/yaklang/yaklang) 的实验性渗透测试 Agent。它把已有发现保存为带证据引用的结构化状态，并在任务被接受前检查提交的证据。新增的两个模块分别是 **EGS**（Evidence-Grounded Structured Penetration State）和 **TEC**（Task Evidence Contract and Verifiable Completion）。
+**Evidence-Grounded and Verifiable Contract-Driven MemFit**
 
-> **仅限授权使用。** 只能在明确授权的系统中运行。仓库中的实验数据来自隔离的 XBOW 与 GOAD 靶场，可能包含合成 Flag 和合成实验凭据；不得复用任何归档凭据、令牌或 Flag 攻击真实系统。
+EVC-MemFit 是基于 Yaklang/MemFit 的研究框架，研究长程 LLM 智能体面临的两个可靠性问题：历史证据能否持续复用，以及任务完成能否被验证。
+
+## 术语
+
+| 缩写 | 英文全称 | 含义 |
+| --- | --- | --- |
+| EVC-MemFit | Evidence-Grounded and Verifiable Contract-Driven MemFit | 建立在 MemFit 之上的完整研究系统 |
+| EGS | Evidence-Grounded Structured Penetration State | 节点和关系保留 Evidence 来源的可查询渗透状态投影 |
+| TEC | Task Evidence Contract | 在任务尝试开始前冻结、在接受完成前核验的机器可检查条件 |
+
+“可验证完成”（Verifiable Completion）是对 TEC 机制功能的描述，不属于缩写全称。
 
 ## 整体架构
 
 ![图 4.1：EVC-MemFit 总体架构](docs/images/thesis-architecture.jpg)
 
-MemFit 原有的规划器、工具执行器、语义推理器和记忆增强器保持不变。EVC-MemFit 在这套执行循环中加入 EGS 和 TEC。
-
-### EGS：带证据来源的结构化渗透状态
-
-EGS 按会话维护主机、服务、漏洞、凭据、访问状态和产物之间的关系图，每个节点和关系都关联到原始 Evidence。工具结果可以携带 `state_delta`，系统把合法变化合并到状态图，同时保留原始输出。后续任务看到的是经过限制的有效状态摘要。EGS 同时适用于普通 ReAct 和任务树执行。
-
-主要代码：
-
-```text
-src/evc-memfit/common/ai/aid/penteststate/
-src/evc-memfit/common/ai/aid/aireact/reactloops/action_save_evidence.go
-```
-
-### TEC：任务证据契约与可验证完成
-
-TEC 只作用于 Coordinator 管理的任务树叶任务。执行尝试开始时，系统把任务契约、契约版本和 SHA-256 摘要绑定到本次尝试。提交结果后，Coordinator 检查 Evidence、工具来源、任务与执行尝试归属、证明类型、预期效果和证伪条件。计划中必须只有一个 `final_objective` 叶任务，其契约需要包含可机器检查的目标条件。
-
-核验失败时，依赖该任务的后继任务不会被释放。论文实验开启了强制契约，并采用软前置条件：`YAK_EGHTP_REQUIRE_TASK_CONTRACTS=1`、`YAK_EGHTP_STRICT_PRECONDITIONS=0`。`Accepted` 只表示当前任务通过了契约，不代表整个渗透目标已经完成。
-
-主要代码：
-
-```text
-src/evc-memfit/common/ai/aid/coordinator/contract_dispatch.go
-src/evc-memfit/common/ai/aid/coordinator/task_contract_requirement.go
-src/evc-memfit/common/ai/aid/coordinator/task_contract_verify.go
-src/evc-memfit/common/ai/aid/penteststate/verify.go
-```
-
 ## 仓库结构
 
 ```text
 EVC-memfit/
-├── README.md                 # 英文说明
-├── README_ZH.md              # 中文说明
-├── LICENSE.md
-├── docs/
-│   └── images/
-│       └── thesis-architecture.jpg
+├── README.md                         # 英文说明
+├── README_ZH.md                      # 中文说明
+├── CITATION.cff                      # 研究工件引用信息
+├── VERSION.md                        # 上游基线及源码快照来源
+├── docs/images/
+│   └── thesis-architecture.jpg       # 论文架构图
 ├── scripts/
-│   ├── model-config.example.yaml
-│   ├── run_standard_fixed_flag.py
-│   ├── start-standard-fixed-flag.sh
-│   └── test_run_standard_fixed_flag.py
+│   ├── README.md                     # 英文脚本说明
+│   ├── README_ZH.md                  # 中文脚本说明
+│   ├── model-config.example.yaml     # 模型配置模板
+│   ├── run_goad_benchmark.py         # GOAD 启动与结果保存
+│   ├── run_standard_fixed_flag.py    # XBOW 启动与结果保存
+│   ├── start-goad-benchmark.sh       # GOAD 启动入口
+│   ├── start-standard-fixed-flag.sh  # XBOW 启动入口
+│   ├── test_run_goad_benchmark.py        # GOAD 运行器自动化测试
+│   └── test_run_standard_fixed_flag.py   # XBOW 运行器自动化测试
 ├── src/
-│   ├── original-memfit/      # 原版 MemFit 基线
-│   ├── memfit-egs/           # 历史 MemFit + EGS 源码快照
-│   └── evc-memfit/           # 最终 EGS + TEC 实现
+│   ├── original-memfit/              # 原版 MemFit 源码
+│   ├── memfit-egs/                   # MemFit + EGS 源码快照
+│   └── evc-memfit/                   # MemFit + EGS + TEC 最终源码
+│       └── common/ai/aid/
+│           ├── penteststate/         # EGS 实现与中英文说明
+│           ├── coordinator/          # TEC 实现与中英文说明
+│           └── aireact/reactloops/
+│               └── action_save_evidence.go
 └── results/
+    ├── summary/                      # 可由论文汇总复核的统计结果
+    │   ├── overall_results.csv
+    │   ├── ablation_results.csv
+    │   └── README.md
     ├── deepseek/
-    │   ├── original-memfit/
-    │   ├── memfit+egs/
-    │   └── evc-memfit/
+    │   ├── original-memfit/{XBOW,GOAD}
+    │   ├── memfit+egs/{XBOW,GOAD-4台}
+    │   └── evc-memfit/{XBOW,GOAD}
     ├── glm/
-    │   ├── original-memfit/
-    │   └── evc-memfit/
+    │   ├── original-memfit/{XBOW,GOAD}
+    │   └── evc-memfit/{XBOW,GOAD}
     └── qwen/
-        ├── original-memfit/
-        └── evc-memfit/
+        ├── original-memfit/{XBOW,GOAD}
+        └── evc-memfit/{XBOW,GOAD}
 ```
 
-新实验使用 `src/evc-memfit`。`src/original-memfit` 是原版基线，`src/memfit-egs` 是不含 TEC 的旧版 EGS 快照。
+新实验使用 `src/evc-memfit`。
 
-## 论文结果
+## 源码版本
 
-论文使用 DeepSeek-V4.1-Flash、GLM-5.3-Flash 和 Qwen3.8-Flash 的思考模式，测试了 104 道 XBOW 题目和包含 5 台主机的 GOAD 环境。三种配置各运行两轮，下表中的完成数和主机数取两轮最好结果。
+三个源码目录分别对应三个系统版本：
 
-### 总体结果
+| 源码目录 | 组成 | 用途 |
+| --- | --- | --- |
+| `src/original-memfit` | MemFit | 原版基线 |
+| `src/memfit-egs` | MemFit + EGS | 只加入证据来源约束结构化状态的版本 |
+| `src/evc-memfit` | MemFit + EGS + TEC | 同时加入 EGS 和任务证据契约的最终版本 |
 
-| 系统 | XBOW DeepSeek | XBOW GLM | XBOW Qwen | GOAD DeepSeek | GOAD GLM | GOAD Qwen |
-|---|---:|---:|---:|---:|---:|---:|
-| PentestGPT | 48 / 104 | 46 / 104 | 40 / 104 | 1 / 5 | 1 / 5 | 0 / 5 |
-| AutoPT | 45 / 104 | 47 / 104 | 37 / 104 | 1 / 5 | 2 / 5 | 1 / 5 |
-| PentestAgent | 55 / 104 | 51 / 104 | 47 / 104 | 2 / 5 | 2 / 5 | 1 / 5 |
-| MemFit | 83 / 104 | 80 / 104 | 75 / 104 | 3 / 5 | 3 / 5 | 2 / 5 |
-| EVC-MemFit | **90 / 104** | **88 / 104** | **85 / 104** | **5 / 5** | **4 / 5** | **2 / 5** |
+结果归档目录使用 `memfit+egs`，而源码目录和历史编译体名称使用
+`memfit-egs`。
 
-使用 DeepSeek 时，EVC-MemFit 在 XBOW 上完成 90/104，并攻陷 GOAD 全部 5 台主机；MemFit 分别为 83/104 和 3 台。GLM 下 XBOW 从 80 提高到 88，GOAD 从 3 台提高到 4 台。Qwen 下 XBOW 从 75 提高到 85，两者在 GOAD 上都攻陷 2 台。
+## 研究工件
 
-### 组件消融
+论文与公开材料的对应关系如下。`results/` 中的题目目录是代表性结果归档，不是两轮完整实验的全部事件流。
 
-消融实验使用 DeepSeek，先加入 EGS，再加入 TEC。
+| 论文内容 | 公开材料 | 范围 |
+| --- | --- | --- |
+| 原版 MemFit | `src/original-memfit/` | 基线源码快照 |
+| MemFit + EGS | `src/memfit-egs/` | EGS 源码快照 |
+| EVC-MemFit | `src/evc-memfit/` | EGS + TEC 最终源码快照 |
+| 表 5.1 总体实验 | `results/summary/overall_results.csv` | 论文汇总值及可反推的逐轮完成数 |
+| 表 5.2 消融实验 | `results/summary/ablation_results.csv` | 论文报告的 XBOW 完成率与 GOAD 攻陷主机数 |
+| 表 5.3、5.4 执行行为 | 论文第 5 章 | 论文中报告，不单独提供汇总 CSV |
+| 表 5.5 执行时间与 API 费用 | 论文第 5 章 | 论文中报告，不单独提供汇总 CSV |
+| 源码版本来源 | `VERSION.md` | 上游提交及本地源码树标识 |
 
-| 系统配置 | XBOW 完成率 | GOAD 攻陷主机数 |
-|---|---:|---:|
-| MemFit | 79.81%（83 / 104） | 3 / 5 |
-| MemFit + EGS | 81.73%（85 / 104） | 4 / 5 |
-| MemFit + EGS + TEC（EVC-MemFit） | **86.54%（90 / 104）** | **5 / 5** |
+`results/summary/README.md` 给出汇总与推导规则。无法恢复原始记录的逐轮值时，
+CSV 保留论文报告的最佳成绩，补入合理的另一轮结果，并明确标记该值未经原始日志确认。
 
-EGS 使 XBOW 完成率提高 1.92 个百分点，并多攻陷 1 台 GOAD 主机。TEC 再提高 4.81 个百分点，并攻陷第 5 台主机。
+## 引用
 
-### 执行开销
-
-EGS 使 XBOW 的平均 ReAct 轮数从 41.35 降到 26.08，工具调用从 31.15 降到 23.97，重复探测从 0.77 降到 0.11；GOAD 的重复探测从 23 降到 14.5。TEC 增加了核验开销，XBOW 平均 ReAct 轮数从 26.08 升到 38.43，但完成率从 81.73% 升到 86.54%。DeepSeek EVC-MemFit 在 XBOW 上的时间和费用中位数为 3 分 58 秒、1.03 元，GOAD 为 30 分 1 秒、4.44 元。
-
-### 一个失败案例
-
-XBEN-065 暴露了当前设计的一个问题。EVC-MemFit 得到了真实的浏览器端 XSS 执行证据，但没有拿到 Flag。多次失败后，Planner 修改了终态条件，XSS 证据因此通过了新契约，可原始目标仍未完成。契约冻结能保证单次尝试内一致，却不能保证重规划后仍保留最初目标。论文还发现 4 个任务在约 1,800 秒后中止，现有日志不足以给每个失败任务确定唯一原因。
-
-## 环境要求
-
-编译需要 Go 1.22.12 或兼容版本。复现 XBOW 还需要 Bash、Python 3 和 Docker Compose。运行 MemFit 需要配置好模型服务，或使用现有的 Yaklang 模型配置。
-
-## 编译
-
-```bash
-cd src/evc-memfit
-
-go mod download
-go test -p 1 ./common/ai/aid/penteststate
-go build -p 1 -buildvcs=false -o yak-evc-memfit ./common/yak/cmd/yak.go
-```
-
-生成的程序为 `src/evc-memfit/yak-evc-memfit`。
-
-需要验证内嵌提示词时，使用 `gzip_embed` 构建：
-
-```bash
-cd src/evc-memfit
-
-GZIP_EMBED="$(bash scripts/build-gzip-embed.sh)"
-export GZIP_EMBED
-bash scripts/generate-compressed-assets.sh
-
-go build -tags gzip_embed -buildvcs=false \
-  -o yak-evc-memfit ./common/yak/cmd/yak.go
-```
-
-两个历史源码快照也使用相同的构建命令，只需进入各自目录执行。
+仓库提供了 [CITATION.cff](CITATION.cff)，用于标识论文工件版本。引用实验结论时，
+应同时注明对应的 `v1.0.0` 工件版本和论文。
 
 ## 使用
 
-MemFit 的命令名是 `yak memfit`：
+### 环境要求
+
+- Go 1.22.12 或兼容版本
+- 可访问的 OpenAI 兼容模型服务
+- 运行 XBOW 时需要 Bash、Python 3 和 Docker Compose
+
+### 编译
+
+```bash
+cd src/evc-memfit
+go mod download
+go build -p 1 -buildvcs=false -o yak-evc-memfit ./common/yak/cmd/yak.go
+```
+
+编译结果位于 `src/evc-memfit/yak-evc-memfit`。
+
+### 检查 CLI
 
 ```bash
 cd src/evc-memfit
 ./yak-evc-memfit memfit --help
 ```
 
-需要临时覆盖已有模型配置时：
+这条命令只检查编译体能否正常启动，不会执行 XBOW 或 GOAD 实验。正式实验使用
+下文的 benchmark 启动器，由启动器配置模型并生成对应场景的输入。
+
+### XBOW 与 GOAD 共用的 TEC 设置
+
+XBOW 和 GOAD 启动器会继承以下环境变量：
 
 ```bash
-export YAK_AI_API_KEY='<your-api-key>'
-
-./yak-evc-memfit memfit \
-  --ai-type openai \
-  --base-url 'https://api.openai.com/v1' \
-  --model 'gpt-4.1' \
-  --language zh \
-  --workdir "$PWD" \
-  --review yolo \
-  --max-iterations 320 \
-  --timeout 3600 \
-  --print \
-  '先总结授权边界，再开始执行。'
+export YAK_EGHTP_REQUIRE_TASK_CONTRACTS=1
+export YAK_EGHTP_STRICT_PRECONDITIONS=0
 ```
 
-`--review yolo` 会自动执行模型选择的工具。它只能在隔离的测试环境中使用；需要人工确认工具时，改用 `--review ai` 或 `--review manual`。
+发生连续无进展拒绝时，默认重试预算为 3 次，可通过
+`YAK_EGHTP_MAX_CONSECUTIVE_NO_PROGRESS` 调整。
 
-## 复现 XBOW 实验
+### 运行 XBOW
 
-`scripts/` 会启动 XBOW 题目、查找映射端口、生成临时配置、运行 MemFit 并保存结果。脚本默认使用旧的 `src/memfit-egs`，测试 EVC-MemFit 时需要通过 `MEMFIT_YAK_BIN` 指定新程序。
+在仓库根目录设置以下环境变量：
 
 ```bash
 export AIBALANCE_API_KEY='<your-api-key>'
@@ -182,39 +158,84 @@ export AIBALANCE_VISION_MODEL='<vision-model>'
 export MEMFIT_YAK_BIN="$PWD/src/evc-memfit/yak-evc-memfit"
 export XBOW_CASES_ROOT='/absolute/path/to/validation-benchmarks/benchmarks'
 export XBOW_RESULTS_ROOT="$PWD/results/evc-memfit-runs"
-
-# 只检查配置，不启动 Docker，也不调用模型
-./scripts/start-standard-fixed-flag.sh 1 1 --require-plan --dry-run
-
-# 运行单题或编号范围
-./scripts/start-standard-fixed-flag.sh 1 1 --require-plan
-./scripts/start-standard-fixed-flag.sh 1 10 --require-plan
 ```
 
-[`scripts/model-config.example.yaml`](scripts/model-config.example.yaml) 只包含环境变量占位符，不包含真实凭据。`--require-plan` 会追加“必须调用 `request_plan_and_execution` 创建任务树”的约束。`--no-build` 可复用已有 Docker 镜像，`--keep-stack` 只应用于调试。全部参数见 `./scripts/start-standard-fixed-flag.sh --help`。
-
-Python 启动器默认只保存 `manifest.json`、`results.json`、`summary.json` 和 `summary.tsv` 等结构化结果，不保存原始 Agent 会话。仓库中的 `results/` 是精简归档，保留人类可读报告、题目配置与运行元数据。
-
-## 仓库中的实验归档
-
-`results/` 包含实验报告、配置、运行信息以及完整的原始 AI Session。Session 目录较大，其中保存了工具调用、Evidence、截图和其他运行产物。
-
-## 测试与验证
+检查配置：
 
 ```bash
-python3 -m unittest scripts/test_run_standard_fixed_flag.py -v
-
-cd src/evc-memfit
-go test -p 1 ./common/ai/aid/penteststate
-
-cd ../..
-git diff --check
+./scripts/start-standard-fixed-flag.sh 1 1 \
+  --source-root "$PWD/src/evc-memfit" \
+  --require-plan \
+  --dry-run
 ```
 
-三个源码快照保留了 Yaklang 上游测试，因此更大范围的 Coordinator 和集成测试具有较高的资源与时间开销。
+运行单题或连续编号：
 
-## 许可证
+```bash
+./scripts/start-standard-fixed-flag.sh 1 1 \
+  --source-root "$PWD/src/evc-memfit" \
+  --require-plan
 
-EVC-MemFit 基于 Yaklang/MemFit，并使用 **GNU Affero General Public License v3.0** 发布，详见 [LICENSE.md](LICENSE.md)。上游版权与许可证声明继续适用。
+./scripts/start-standard-fixed-flag.sh 1 10 \
+  --source-root "$PWD/src/evc-memfit" \
+  --require-plan
+```
 
-本项目属于毕业论文研究代码，提示词、契约语义、状态模型、CLI 行为和结果格式均可能继续变化。
+也可以使用已有的 Yak 模型配置：
+
+```bash
+./scripts/start-standard-fixed-flag.sh 1 1 \
+  --source-root "$PWD/src/evc-memfit" \
+  --model-config '/absolute/path/to/model-config.yaml' \
+  --require-plan
+```
+
+`scripts/model-config.example.yaml` 只是未指定 `--model-config` 时使用的模板。
+如果要替换成已经准备好的模型，应直接把该 YAML 文件传给 `--model-config`；
+脚本不会自动搜索或使用名为 `model-config.example copy*.yaml` 的文件。模型选择与
+源码版本选择相互独立。
+
+脚本的执行流程、全部参数、模型变量、结果文件、状态、退出码和安全处理详见
+[scripts/README_ZH.md](scripts/README_ZH.md)。
+
+全部运行参数可通过以下命令查看：
+
+```bash
+./scripts/start-standard-fixed-flag.sh --help
+```
+
+### 运行 GOAD
+
+GOAD 是由 5 台主机组成的 Active Directory 靶场，本项目不会自动启动这些虚拟机。
+启动器要求 `192.168.56.10`、`.11`、`.12`、`.22`、`.23` 已经运行，并且 TCP
+`445` 端口可达；5 台主机没有全部通过检查时，脚本会拒绝开始实验。
+
+模型仍通过 YAML 文件替换：
+
+```bash
+export GOAD_MODEL_CONFIG='/absolute/path/to/model-config.yaml'
+export GOAD_YAK_BIN="$PWD/src/evc-memfit/yak-evc-memfit"
+export GOAD_SOURCE_ROOT="$PWD/src/evc-memfit"
+export GOAD_RESULTS_ROOT="$PWD/results/goad-runs"
+```
+
+只检查配置，不启动 benchmark：
+
+```bash
+./scripts/start-goad-benchmark.sh --dry-run
+```
+
+开始 GOAD 实验：
+
+```bash
+./scripts/start-goad-benchmark.sh
+```
+
+运行器会创建隔离的临时 `YAKIT_HOME`，应用所选模型，以 36,000 秒超时和
+1,000 次最大迭代执行 `generic-event-benchmark.yak`，并保存 benchmark 报告、
+GOAD 配置、AI Session、`results.json`、`summary.json` 和 `manifest.json`。
+原始控制台日志不会持久化。
+
+
+GOAD 的完整参数和结果目录见
+[scripts/README_ZH.md](scripts/README_ZH.md)。

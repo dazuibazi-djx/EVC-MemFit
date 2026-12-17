@@ -1,178 +1,122 @@
-<p align="center">
-  <a href="https://yaklang.io/"><img src="imgs/yaklang-logo.png" style="width: 400px"/></a> 
-<h2 align="center">DSL designed for CyberSecurity Domain</h2>
-<p align="center">
-<img src="https://img.shields.io/github/issues-pr/yaklang/yaklang">
-<a href="https://github.com/yaklang/yaklang/releases"><img src="https://img.shields.io/github/downloads/yaklang/yaklang/total">
-<a href="https://github.com/yaklang/yaklang/graphs/contributors"><img src="https://img.shields.io/github/contributors-anon/yaklang/yaklang">
-<a href="https://github.com/yaklang/yaklang/releases/"><img src="https://img.shields.io/github/release/yaklang/yaklang">
-<a href="https://github.com/yaklang/yaklang/issues"><img src="https://img.shields.io/github/issues-raw/yaklang/yaklang">
-<a href="https://deepwiki.com/yaklang/yaklang"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
-<a href="https://github.com/yaklang/yaklang/blob/main/LICENSE.md"><img src="https://img.shields.io/github/license/yaklang/yaklang">
-</p>
+# EVC-MemFit: EGS and TEC Implementation
 
-<p align="center">
-  <a href="#Quick Start">Quick Start</a> •
-  <a href="https://yaklang.com/docs/intro">Official Documentation</a> •
-  <a href="https://github.com/yaklang/yaklang/issues">Feedback</a> •
-  <a href="https://yaklang.com/api-manual/intro">API Reference</a> •
-  <a href="#Contributing Code">Contributing Code</a> •
-  <a href="#Community ">Community</a> •
-  <a href="#Project Architecture">Project Architecture</a> 
-</p>
+English | [简体中文](README_ZH.md)
 
-<p align="center">
-:book:Languages: <a href="https://github.com/yaklang/yaklang/blob/main/README.md">English</a> • 
- <a href="https://github.com/yaklang/yaklang/blob/main/README_ZH.md">中文</a> 
-</p>
+**Evidence-Grounded and Verifiable Contract-Driven MemFit** (`EVC-MemFit = MemFit + EGS + TEC`)
 
----
+This document records only the implementation changes in EVC-MemFit. EGS means **Evidence-Grounded Structured Penetration State**. TEC means **Task Evidence Contract**; verifiable completion is the function enabled by the contract mechanism.
 
-# YAK: A CDSL-Centric Cybersecurity Technology Stack
+## Problem
 
-YAK is a large-scale cybersecurity technology stack built around a domain-specific language. It spans compiler technology, security infrastructure, vulnerability analysis, and many other areas. Its compiler core components include:
+MemFit stores interaction Evidence and execution history, but facts discovered by earlier tasks can remain buried in long context, while a Coordinator task can be accepted from a model summary without sufficient traceable proof. These are related but separate problems:
 
-- CDSL Yaklang: a domain-specific language for cybersecurity
-- YakVM: a dedicated virtual machine for the cybersecurity DSL
-- YAK SSA: a static single assignment form optimized for static analysis
-- SyntaxFlow: a DSL for syntax pattern matching and vulnerability signature modeling
-- LSP DSP Server: language-server-protocol and debug-server-protocol services
+- EGS addresses the lack of a queryable, session-scoped representation of hosts, services, vulnerabilities, credentials, access, and artifacts with traceable origins.
+- TEC addresses unsupported task acceptance, contract drift, and release of dependent tasks after an invalid result.
 
-![yaklang-architecture](imgs/yaklang-ecosystem.png)
+## Modified Code
 
-## CDSL-Yaklang
+### EGS code
 
-CDSL stands for Cybersecurity Domain Specific Language.
+| File | Change |
+| --- | --- |
+| `common/ai/aid/penteststate/types.go` | Adds the state graph, provenance, proof types, snapshots, and task-contract data structures. |
+| `common/ai/aid/penteststate/store.go` | Implements atomic state validation, merge, invalidation, aliases, and snapshots. |
+| `common/ai/aid/penteststate/registry.go` | Isolates state by persistent session. |
+| `common/ai/aid/penteststate/render.go` | Produces deterministic bounded state summaries. |
+| `common/ai/aid/penteststate/verify.go` | Evaluates proof types, state assertions, contract validation, digests, and completion results. |
+| `common/ai/aid/aireact/reactloops/action_save_evidence.go` | Extends `save_evidence` with provenance resolution, state updates, and summary publication. |
 
-The Yaklang team combined the philosophy of domain-specific languages to create the CDSL concept and built the Yak (also called Yaklang) language around it to power infrastructure and ecosystem development.
+### TEC code
 
-Yaklang is a high-level programming language designed for the cybersecurity field. It offers strong typing with dynamic characteristics and supports both bytecode compilation and interpreted execution.
+| File | Change |
+| --- | --- |
+| `common/ai/aid/coordinator/plan_schema.go` | Exposes contract fields in the Planner JSON Schema. |
+| `common/ai/aid/coordinator/task_contract_requirement.go` | Supplies contract requirements, mode checks, and terminal-task policy inputs to planning. |
+| `common/ai/aid/coordinator/plan_wire.go` | Carries contracts through plan parsing and assigns contract versions and digests. |
+| `common/ai/aid/coordinator/controller.go` | Validates the task DAG, unique final-objective leaf, and per-attempt freeze. |
+| `common/ai/aid/coordinator/contract_dispatch.go` | Checks accepted dependencies and EGS preconditions before dispatch. |
+| `common/ai/aid/coordinator/task_contract_verify.go` | Loads submitted Evidence, revalidates tool provenance, and verifies the frozen contract. |
+| `common/ai/aid/coordinator/scheduler.go` | Applies acceptance/rejection results, audits, no-progress handling, and dependency release. |
+| `common/ai/aid/coordinator/execution_edit.go` | Invalidates active attempts when their task contract changes. |
 
-Its runtime depends only on YakVM, delivering "write once, run anywhere" execution as long as YakVM is deployed.
+## EGS Implementation
 
-Yaklang became fully open source in 2023 under the academic guidance of the School of Cyberspace Security at the University of Electronic Science and Technology of China. The Yaklang.io R&D team iterated on it for years, covering extensive foundational security capabilities and supporting macOS, Linux, and Windows out of the box.
+### Evidence-grounded state
 
-### Advantages of CDSL-Yaklang
+`Observation` binds an Evidence ID to a `StateDelta`. Nodes represent `host`, `service`, `vulnerability`, `credential`, `access`, and `artifact`; typed edges represent facts such as port/service membership, exploitability, authentication, access, and derivation. Every node and edge carries `EvidenceIDs`, and every object is either `active` or `invalidated`.
 
-- Simplicity: CDSL-based security products naturally separate business intent from capability layers, keeping solutions intuitive.
-- Usability: Non-specialists can build security products with CDSL and avoid the information gap common in engineering-heavy tooling.
-- Flexibility: A CDSL can be used standalone or embedded. Users write DSL scripts to implement strategies and detection rules that directly express their reasoning without excessive boilerplate.
+`EvidenceSource` records session, runtime, task, attempt, tool call, tool result, artifact, command, and proof types. `ToolVerified` is set only when the declared source matches a real result from the current task.
 
-## YAK Capability Infrastructure
+### Write path and state integrity
 
-Yaklang's infrastructure revolves around two cores—general-purpose capabilities plus security capabilities. The foundational layer provides development and runtime support on par with Go/Python, covering operating systems and storage, network I/O, data and encoding processing, AI and automation, and comprehensive application frameworks. The upper security layer targets the full cybersecurity lifecycle: web security, network mapping and scanning, exploit payloads, traffic analysis and monitoring, vulnerability data and analytics, and infrastructure simulation. Clear dependency relationships connect the two—foundational HTTP, regex, filesystem, and concurrency libraries underpin crawlers, PoCs, fuzzers, Nuclei-compatible engines, traffic interception, and fingerprint recognition, while vertical security modules feed improvements back into the base.
+`action_save_evidence.go` keeps the existing `save_evidence` action as the single write path:
 
-The overall design emphasizes modularity, composability, and extensibility: from CLI/logging/context/performance profiling to JSON/YAML/XML, media processing, speech recognition, and document conversion; from TCP/UDP/TLS/SSH, user-space network stacks, and intelligent payload delivery to AI agent frameworks and lightweight application construction. Together they form a scripting- and engineering-friendly ecosystem that lets developers build general-purpose software, security testing workflows, offensive/defensive simulations, and automation pipelines with one language and library stack.
+1. `resolveEvidenceToolProvenance` matches `tool_call_id` or `tool_name` against real current-task tool results. If no identifier is supplied, it uses the most recent available result. A model-authored source that cannot be matched remains unverified.
+2. `InferProofTypes` derives `tool_output`, `http_exchange`, `artifact`, and `state_change` from immutable tool/content metadata.
+3. `BroadcastEvidence` writes the raw Session Evidence before `Registry.Apply` attempts the optional graph update. A graph failure leaves raw Evidence intact and returns an action error.
+4. After a graph change, a bounded state summary is saved under `eghtp.pentest-state` through the existing Session Evidence channel.
 
-![yaklang-libraries](imgs/yaklang-libs.jpg)
+`Store.Apply` uses a lock-protected clone-validate-merge-commit sequence. It rejects empty provenance, normalizes aliases, requires valid edges, and commits all changes only after the whole delta passes. Stable IDs merge attributes and Evidence IDs without duplication. Invalidated objects remain in the snapshot and can be reactivated by later positive Evidence.
 
-Within this capability infrastructure, Yaklang already provides complete general-purpose and security foundations. What brings these capabilities to diverse roles and turns them into productivity is the user ecosystem and interaction layer. Through a unified language (Yaklang), virtual machine and compilation/execution engine (YAKVM), and tooling for development and security work, the foundational libraries become visual, orchestratable, and extensible workflows. The core entry point, Yakit, is both a GUI platform and Yaklang IDE: it unifies script editing, runtime debugging, log monitoring, workflow orchestration, plugin management, rule/PoC reuse, data analysis, and report generation so developers, security researchers, enterprise teams, and system administrators can collaborate within a single workspace and project capabilities into practical scenarios.
+`Registry` uses persistent session ID, then runtime ID, then `default`. `RenderPrompt` emits only active objects, sorted deterministically, keeps Evidence IDs, and defaults to 40 combined node/edge entries. TEC reads the full snapshot when performing completion checks.
 
-# YAK User Ecosystem and Yakit
+## TEC Implementation
 
-A key application in the YAK ecosystem is Yakit. It is more than a graphical entry point—it is Yaklang's native IDE that converts the infrastructure's general-purpose and security capabilities into deliverable productivity through visualization, modularization, and orchestration. Visit https://github.com/yaklang/yakit to explore the project and download releases.
+### 1. Structured task contract
 
-* Role coverage: security researchers, developers, system administrators, enterprise users, penetration testers, and more can access the Yaklang capability stack through a unified interaction layer.
-* Interaction-layer components:
-  * Yakit (GUI/IDE): Yaklang's flagship entry and IDE with code editing, runtime debugging, visual workflow orchestration, logs/events, plugin marketplace, rule/PoC management, data analytics, and reporting.
-  * Yak CLI: scripting and pipeline integration for CI/CD and automation scenarios.
-  * VSCode/IDE plugins: extensions for mainstream editors that provide syntax highlighting, LSP/DSP features, syntax-flow analysis, and static auditing hints.
-  * Engine and platform: the Yaklang core language plus the YAKVM execution engine, offering a strongly typed, dynamic, compilable runtime tuned for high-concurrency security workloads.
-  * SSA and SyntaxFlow: foundational layers for code auditing and static analysis.
-  * IRify: a Yak-based auditing platform that supports multi-language analysis and report generation.
-  * Capability delivery: network I/O, concurrency, filesystem, data processing/parsing, and specialized engines (MITM, fuzzing, scanning and exploitation, port/protocol multiplexing) are organized through the interaction layer into repeatable workflows.
+`TaskContract` contains `completion_role`, `preconditions`, `required_evidence`, `expected_effects`, and `falsification_conditions`. `completion_role` is either `intermediate` or `final_objective`; older contracts default to intermediate.
 
-![user-ecosystem](imgs/user-ecosystem.jpg)
+Each `EvidenceRequirement` can declare a requirement ID, proof type, allowed tool names, source task IDs, `content_contains`, and `min_count`. Explicit `source_task_ids` is the supported cross-task reuse path: reused Evidence must still belong to a listed predecessor and pass proof-type and provenance checks.
 
-- Why choose Yakit as the IDE:
-  - Unified development experience: authoring Yak scripts, dependency management, local execution, remote execution, log inspection, and performance profiling all happen inside Yakit.
-  - Direct access to security capabilities: crawlers, fuzzers, Nuclei compatibility, MITM/traffic analysis, fingerprint recognition, PoC validation, and report generation are integrated as native plugins and modules, reducing glue code and context switching.
-  - Workflow and automation: integrations with AI agents, task orchestration, and rule/PoC marketplaces weave general-purpose and security capabilities into reusable, scenario-driven solutions.
-  - Team collaboration and extensibility: the plugin store and community ecosystem support sharing scripts, rules, and best practices. Enterprises can wrap Yakit or integrate it into existing platforms through secondary development and third-party integrations.
-- Relationship with CLI/VSCode:
-  - Yak CLI focuses on automation, batch work, and pipelines, making it suitable for CI/CD or operations systems.
-  - VSCode/IDE plugins target developers who prefer mainstream editors and provide lightweight editing and auditing assistance.
-  - All three share the same language and capability stack, with Yakit offering the most complete visualization and operations features.
+### 2. Plan generation and validation
 
-## Yaklang Command-Line Software
+`plan_schema.go` exposes the contract structure directly to the Planner. `task_contract_requirement.go` adds the machine-readable planning requirements, including Evidence requirements for every executable leaf, a target matcher for the final objective, and a compact leaf-task recommendation.
 
-YAK can also be used from the command line, which is convenient for professionals and developers.
+`plan_wire.go` reads contracts from plan nodes, calls `ValidateTaskContract`, enforces required Evidence in contract mode, and validates that dependencies remain an acyclic graph. `controller.go` additionally requires exactly one `final_objective` leaf in contract mode.
 
-### Install via command line
+The terminal contract must contain a nonempty `content_contains` target, and target matching is case-insensitive. This prevents a summary or intermediate observation from being substituted for the final objective evidence.
 
-Follow the guidance at **https://www.yaklang.com/** or **https://www.yaklang.io/**, or execute:
+### 3. Contract versioning and dispatch-time freeze
 
-#### macOS / Linux
+Each task stores `ContractVersion` and `ContractDigest`. The digest is the SHA-256 value of the JSON-serialized contract produced by `TaskContractDigest`. An unchanged contract keeps its version and digest; a changed contract receives a new digest and an incremented version.
 
-```bash
-bash <(curl -sS -L http://oss.yaklang.io/install-latest-yak.sh)
-```
+`Controller.startLocked` copies the task, including its contract, into the Attempt. This is the dispatch-time freeze. If the plan is edited, `execution_edit.go` stops affected Workers and archives their attempts. At completion, `attemptContractDigestMatches` recomputes the digest; a stale attempt is rejected with `contract_modified` instead of being judged by newer semantics.
 
-#### Windows
+### 4. Dispatch checks
 
-```bash
-powershell (new-object System.Net.WebClient).DownloadFile('https://yaklang.oss-cn-beijing.aliyuncs.com/yak/latest/yak_windows_amd64.exe','yak_windows_amd64.exe') && yak_windows_amd64.exe install && del /f yak_windows_amd64.exe
-```
+`contract_dispatch.go` first requires every `DependsOn` task to be `Accepted`. DAG dependencies are always hard constraints. It then reads the same session's EGS snapshot and checks `preconditions`.
 
-## Community
+Contract-precondition severity is controlled by policy. In strict mode an unmet precondition produces `blocked_by_contract` and emits structured `contract_precondition_blocked` feedback. In non-strict mode the unmet condition is retained as a dispatch warning, while completion verification still applies. Repeated unresolved blocks include the task, attempt, missing conditions, reason, and contract digest in the feedback.
 
-1. Use the Yaklang or Yakit issue trackers to discuss topics or share feedback in either English or Chinese—we respond as quickly as possible.
-2. Users in mainland China can follow the "Yak Project" WeChat public account to join the community and group chats.
+### 5. Completion verification
 
-## Contributing Code
+`task_contract_verify.go` constructs Evidence records from the IDs submitted by the Worker. It does not trust model-declared provenance: it looks up the stored source and rechecks `ToolResultID`, tool name, and `ToolCallID` against the current task's real tool results.
 
-This is an advanced topic—please make sure you understand Yaklang's overall structure before contributing.
+The frozen contract is then checked in this order:
 
-If you intend to modify the core syntax of Yaklang or YakVM, contact the R&D team first.
+1. Verify the Attempt's contract digest.
+2. Load every submitted Evidence ID from the current Session Evidence Store.
+3. Check task ownership, attempt ownership, proof type, source task IDs, content matchers, and minimum counts.
+4. Evaluate preconditions, expected effects, and falsification conditions against the EGS snapshot.
+5. For `final_objective`, require the declared target content; a miss is a hard failure.
 
-If you only want to extend libraries or fix bugs, feel free to submit a PR (ideally with unit tests) to help us maintain quality.
+Missing or foreign Evidence, unverified tool provenance, target mismatch at the final objective, contract modification, and a matched falsification condition reject the submission. Formatting and sufficiency deviations on ordinary intermediate tasks can remain warnings so they do not become hard completion evidence.
 
-## Project Members
+### 6. Audit and dependency release
 
-### Maintainer
+Every verification creates a `ContractAudit` containing the task ID, attempt ID, contract version and digest, completion role, result, matched and missing Evidence, failure kind, warnings, no-progress count, and check time. Acceptance stores the audit and emits `task_contract_verified`; rejection keeps the attempt rejected.
 
-[v1ll4n](https://github.com/VillanCh): Yak Project Maintainer.
+Only an `Accepted` predecessor releases a dependent task. A rejected attempt therefore cannot propagate an unsupported result through the DAG. Intermediate acceptance still does not imply global success: the unique `final_objective` must pass its own target Evidence condition.
 
-### yaklang Core Developers / Active Contributors
+### 7. No-progress termination
 
-1. [z3](https://github.com/OrangeWatermelon)
-2. [Longlone](https://github.com/way29)
-3. [Go0p](https://github.com/Go0p)
-4. [Matrix-Cain](https://github.com/Matrix-Cain)
-5. [bcy2007](https://github.com/bcy2007)
-6. [naiquan](https://github.com/naiquann)
-7. [Rookie-is](https://github.com/Rookie-is)
-8. [wlingze](https://github.com/wlingze)
+Consecutive completion rejections are fingerprinted with the task, contract digest, completion role, failure kind, reason, Evidence IDs, missing requirements, warnings, and EGS update time. New Evidence or state changes the fingerprint and resets the count; an unchanged fingerprint increments it.
 
-## Open-Source License
+At `YAK_EGHTP_MAX_CONSECUTIVE_NO_PROGRESS`, the affected branch becomes `dead_end`. If that branch is required by the unique final objective, the Coordinator sets `ObjectiveUnmet` and emits `objective_unmet`; independent branches can continue. Transient model or network failures do not enter this counter.
 
-This repository uses the AGPL, a strict and contagious open-source license. If you use this codebase, your derived code must also be open source.
+## Boundaries
 
-1. Mandatory open sourcing of network services: any service you operate with this code must publish its source to uphold open-source principles online.
-2. Other terms match the GPL: free open source, open modification, and open derivatives.
-
-This repository is intended for personal open-source research and learning.
-
-## Acknowledgements
-
-The project is academically advised by Professor Zhang Xiaosong from the School of Cyberspace Security at the University of Electronic Science and Technology of China.
-
-<h3 align="center">
-<img src="imgs/lab-logo.png" style="width: 150px"/>
-</h3>
-
-### Fundamental Theory
-
-1. Alonzo Church, "A set of postulates for the foundation of logic", Annals of Mathematics, 33(2), 346-366, 1932.
-2. Dana Scott, Christopher Strachey, "Toward a mathematical semantics for computer languages", Proceedings of the Symposium on Computers and Automata, Microwave Research Institute Symposia Series Vol. 21, New York, 1971.
-3. Henk Barendregt, Wil Dekkers, Richard Statman, Lambda Calculus with Types, Perspectives in Logic. Cambridge University Press, 2013.
-4. Braun, M., Buchwald, S., Hack, S., Leißa, R., Mallon, C., Zwinkau, A. (2013). Simple and Efficient Construction of Static Single Assignment Form. In: Jhala, R., De Bosschere, K. (eds) Compiler Construction. CC 2013. Lecture Notes in Computer Science, vol 7791. Springer, Berlin, Heidelberg.
-
-### Engineering Technology
-
-1. Terence Parr, "The Definitive ANTLR 4 Reference", Pragmatic Bookshelf, 2013.
-2. Terence Parr, "Simplifying Complex Networks Using Temporal Pattern Mining: The Case of AT&T's Observed Data Network", Dissertation, 1995.
-3. Terence Parr, Russell Quong, "ANTLR: A Predicated-LL(k) Parser Generator", Journal of Software Practice and Experience, July 1995.
-4. Google Inc., "Protocol Buffers", https://developers.google.com/protocol-buffers, 2020.
-5. Google Inc., "gRPC", https://grpc.io/, 2020.
-6. Microsoft Inc., "Monaco Editor", https://microsoft.github.io/monaco-editor/, 2020.
+- EGS entities are created only from an explicit `state_delta`; they are not inferred automatically from every tool output.
+- Evidence provenance and deterministic contract checks establish admissibility against the stored data. They do not guarantee that a Planner expressed the user's full semantic intent in the contract.
+- The bounded state summary affects the model-visible projection only; contract verification uses the full snapshot.
+- The current state registry is in memory. Snapshot serialization exists, but automatic restart recovery is not implemented.

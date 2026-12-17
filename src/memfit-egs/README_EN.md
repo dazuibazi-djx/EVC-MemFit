@@ -1,176 +1,60 @@
+# MemFit-EGS: EGS Implementation
 
-<p align="center">
-  <a href="https://yaklang.io/"><img src="imgs/yaklang-logo.png" style="width: 400px"/></a> 
- <h2 align="center">CDSL：Cybersecurity Domain Specific Language</h2>
-<p align="center">
-<img src="https://img.shields.io/github/issues-pr/yaklang/yaklang">
-<a href="https://github.com/yaklang/yaklang/releases"><img src="https://img.shields.io/github/downloads/yaklang/yaklang/total">
-<a href="https://github.com/yaklang/yaklang/graphs/contributors"><img src="https://img.shields.io/github/contributors-anon/yaklang/yaklang">
-<a href="https://github.com/yaklang/yaklang/releases/"><img src="https://img.shields.io/github/release/yaklang/yaklang">
-<a href="https://github.com/yaklang/yaklang/issues"><img src="https://img.shields.io/github/issues-raw/yaklang/yaklang">
-<a href="https://github.com/yaklang/yaklang/discussions"><img src="https://img.shields.io/github/stars/yaklang/yaklang">
-<a href="https://github.com/yaklang/yaklang/blob/main/LICENSE.md"><img src="https://img.shields.io/github/license/yaklang/yaklang">
-</p>
+English | [简体中文](README_ZH.md)
 
-<p align="center">
-  <a href="#Quick Start">Quick Start</a> •
-  <a href="https://yaklang.io/docs/intro">Official Documentation</a> •
-  <a href="https://github.com/yaklang/yaklang/issues">Feedback</a> •
-  <a href="https://yaklang.io/docs/api/global_buildin_ops/">API Reference</a> •
-  <a href="#Contributing Code">Contributing Code</a> •
-  <a href="#Community ">Community</a> •
-  <a href="#Project Architecture">Project Architecture</a> 
-</p>
+This document records only the implementation of EGS (Evidence-Grounded Structured Penetration State). `MemFit-EGS = MemFit + EGS`.
 
-<p align="center">
- :book:Language selection： <a href="https://github.com/yaklang/yaklang/blob/main/README_EN.md">English</a> • 
-  <a href="https://github.com/yaklang/yaklang/blob/main/README.md">中文</a> 
-</p>
+## Problem
 
----
-# CDSL-Yaklang Introduction
+MemFit already stores raw Evidence and execution history, but earlier observations can be scattered across long sessions. A later task therefore cannot reliably query the discovered hosts, services, vulnerabilities, credentials, access states, and artifacts as one current state, nor can it easily trace each fact back to the interaction that produced it. EGS adds a session-scoped structured state above the existing Evidence Store; raw Evidence remains authoritative.
 
-CDSL: Cybersecurity Domain Specific Language, a programming language specifically designed for the field of cybersecurity.
+## Modified Code
 
-The Yaklang team integrated the concept of "Domain Specific Language" and built the concept of CDSL, which serves as the core of the Yak (also known as Yaklang) language for developing infrastructure and language ecosystem.
+| File | Change |
+| --- | --- |
+| `common/ai/aid/penteststate/types.go` | Defines `Observation`, `StateDelta`, nodes, edges, statuses, `EvidenceSource`, proof types, and `Snapshot`. |
+| `common/ai/aid/penteststate/store.go` | Implements atomic validation and merging, stable-ID deduplication, field normalization, invalidation, and snapshots. |
+| `common/ai/aid/penteststate/registry.go` | Keeps one state store per persistent session and exposes the default registry. |
+| `common/ai/aid/penteststate/render.go` | Produces a deterministic, bounded view of active state for later tasks. |
+| `common/ai/aid/penteststate/verify.go` | Provides proof-type and state-assertion primitives used to evaluate evidence-backed state conditions. |
+| `common/ai/aid/aireact/reactloops/action_save_evidence.go` | Extends `save_evidence` so one Evidence write can also update the structured state and publish a summary. |
 
-Yak is an advanced computer programming language specifically developed for the field of cybersecurity, with a focus on being easy to write and distribute. It combines the features of strong typing, dynamic typing, and supports both compiled bytecode and interpreted execution at runtime.
+## Implementation
 
-The runtime environment of the Yak language relies solely on YakVM, enabling the "write once, run anywhere" feature. As long as there is a deployment of YakVM, Yak language programs can be executed quickly in any environment.
+### 1. Evidence-grounded state model
 
-<h3 align="center">
-  <img src="imgs/yaklang-cdsl.png" style="width: 800px" alt="yaklang-cdsl.png" ></a>
-</h3>
+`Observation` binds an existing Evidence ID to a `StateDelta`. A delta can add or update nodes and edges, or invalidate existing IDs. The model uses six node types (`host`, `service`, `vulnerability`, `credential`, `access`, `artifact`) and relation types such as `has_port`, `runs_service`, `has_vulnerability`, `enables`, `requires`, `authenticates`, `accesses`, and `contains`.
 
-The Yak language initially existed as an "embedded language" within a host program. However, under the academic guidance of the School of Cyberspace Security at the University of Electronic Science and Technology of China, the Yaklang.io development team spent two years iterating and transforming the language. They successfully developed the YakVM virtual machine, allowing the language to run independently without relying on a host language. In 2023, Yak was fully open-sourced. It supports mainstream operating systems such as macOS, Linux, and Windows.
+Every node and edge has a nonempty `EvidenceIDs` provenance set. A state object is either `active` or `invalidated`. `EvidenceSource` records the session, runtime, task, attempt, tool call, tool result, artifact path, command, and proof types. `ToolVerified` is set only after the model-declared source is matched to an actual tool result.
 
+### 2. Evidence and state write path
 
-## Advantages of Yaklang.
+The implementation extends the existing `save_evidence` action instead of adding a second evidence channel.
 
-The Yak programming language, built based on the CDSL concept in the field of network security, encompasses almost all the advantages of DSL. It is designed as a specialized programming language for the development of security capabilities, implementing most common security functionalities, and enabling various security capabilities to complement, merge, and evolve with each other. This language aims to enhance the productivity of security professionals.
+1. The action parses optional `state_delta` JSON. An empty delta only saves Evidence; a nonempty delta must be structurally valid.
+2. `resolveEvidenceToolProvenance` searches the current task's real tool results by `tool_call_id` or `tool_name`. A successful match stores the actual result ID, tool name, and call ID and sets `ToolVerified = true`. If both identifiers are omitted, the most recent available result from the current task is used.
+3. `InferProofTypes` derives `tool_output`, `http_exchange`, `artifact`, and `state_change` from tool metadata, HTTP content, artifacts, and state changes. A model-authored summary alone does not create these proof types.
+4. `BroadcastEvidence` first writes the raw Session Evidence. `DefaultRegistry().Apply` then attempts the state update.
+5. If the graph update fails, the raw Evidence remains stored, while the action returns the update error.
+6. After a successful graph change, a rendered state summary is written back as Session Evidence with the fixed ID `eghtp.pentest-state`.
 
-CDSL offers several advantages in the field of network security:
+This order keeps the original request/response or tool output as the source record and treats the graph as a derived, queryable projection.
 
-- Simplicity: Building security products using CDSL allows for a better separation of business logic and capabilities, resulting in more intuitive solutions.
+### 3. Atomic merge and invalidation
 
-- Usability: Even non-specialists can use CDSL to construct security products, avoiding information gaps that may arise during the engineering of security products.
+`Store.Apply` uses a lock-protected clone-validate-merge-commit sequence. It rejects an empty Evidence ID, clones the current graph, normalizes node types and aliases, checks edge endpoints and statuses, and commits only when the entire delta is valid. A failed delta therefore cannot leave a partially updated graph.
 
-- Flexibility: CDSL is designed to be used either as a standalone language or in embedded systems. Users can write DSL scripts based on their specific needs to implement specific strategies and detection rules. This often allows users to showcase their thought processes without being constrained by extraneous knowledge.
+Objects merge by stable ID. Names and attributes are updated, while old and new `EvidenceIDs` accumulate without duplicates. An invalidated object is retained rather than deleted, so its history and invalidation source remain visible; positive Evidence can make it active again.
 
-In addition, as a programming language specifically designed for network security development, Yak language provides many special features to help users quickly build network security applications:
+`Registry` selects state by persistent session ID, then runtime ID, then `default`. Tasks in the same session share the same graph, while different sessions are isolated.
 
-1. Man-in-the-middle interception of library functions.
+### 4. Bounded state projection
 
-2. Advanced port scanning and service fingerprinting capabilities.
+`RenderPrompt` emits only active objects, sorts node types, IDs, attributes, and edges deterministically, and retains each item's Evidence IDs. The combined node and edge limit defaults to 40 entries. Invalidated objects appear only as counts. This bounded projection is placed in the session Evidence presented to later tasks; the full `Snapshot` remains available for direct inspection.
 
-3. Encryption and decryption libraries for network security.
+## Boundaries
 
-4. Support for China's commercial cryptographic systems, including the SM2 elliptic curve public key cryptographic algorithm, SM4 block cipher algorithm, SM3 cryptographic hash algorithm, and more.
-
-<h3 align="center">
-  <img src="imgs/yaklang-fix.jpg" style="width: 800px" alt="yaklang-fix.jpg" ></a>
-</h3>
-
-## Project Architecture
-
-![yaklang-architecture](imgs/yaklang-arch.jpg)
-
-## Quick Start
-
-- ### Use Yaklang via Yakit
-
-Yakit (https://github.com/yaklang/yakit) is the official open source Yaklang IDE released by the Yaklang.io team. It can help you get started with the Yaklang language quickly.
-
-At the same time, Yakit can also visualize most of the core functions needed by security engineers. It is free, you can start using Yaklang by [downloading and installing Yakit] (https://www.yaklang.com/products/download_and_install).
-
-
-You can visit the [official documentation](https://yaklang.io/products/intro/) of Yakit for more information.
-
-
-- ### To install and use via the command line
-
-Install and use Yaklang via the command line, please follow: **https://www.yaklang.com/** or **https://www.yaklang.io/**, or directly execute
-
-#### macOS / Linux
-
-```bash
-bash <(curl -sS -L http://oss.yaklang.io/install-latest-yak.sh)
-```
-
-#### Windows
-
-```bash
-powershell (new-object System.Net.WebClient).DownloadFile('https://yaklang.oss-cn-beijing.aliyuncs.com/yak/latest/yak_windows_amd64.exe','yak_windows_amd64.exe') && yak_windows_amd64.exe install && del /f yak_windows_amd64.exe
-```
-
-## Community
-
-1. You can add the topics you want to discuss or express in Yaklang or Yakit's issues, in either English or Chinese, and we will reply as soon as possible.
-2. Chinese users can join the group through WeChat.
-   <h3 align="center">
-   <img src="imgs/yaklang-wechat.jpg" style="width: 200px" alt="yaklang-wechat.jpg" ></a>
-   </h3>
-3. International users can join the community through Discord.
-
-## Contributing Code
-
-This is an advanced topic. Before contributing your code, make sure you have an understanding of the entire Yaklang project structure.
-
-When contributing code, if you want to modify the core syntax part of Yaklang or YakVM itself, it is best to contact the R&D team.
-
-If you just want to add functionality to the library, or fix some bugs in the library, then you can submit a PR directly. Of course, the PR should preferably include the corresponding unit test, which is very helpful to improve our code quality.
-
-## Project Members
-
-### Maintainer
-
-[v1ll4n](https://github.com/VillanCh): Yak Project Maintainer.
-
-### Active yaklang core developers
-
-1. [z3](https://github.com/OrangeWatermelon)
-2. [Longlone](https://github.com/way29)
-3. [Go0p](https://github.com/Go0p)
-4. [Matrix-Cain](https://github.com/Matrix-Cain)
-5. [bcy2007](https://github.com/bcy2007)
-6. [naiquan](https://github.com/naiquann)
-7. [Rookie-is](https://github.com/Rookie-is)
-8. [wlingze](https://github.com/wlingze)
-
-## Open Source LICENSE
-
-The code version in this repository uses the AGPL open source license, which is a strict open source license and is infectious. If you use the code in this repository, your code must also be open source.
-
-1. Mandatory open source network services: Requires the source code of network services to be open source. Ensures the practice of open source philosophy in network environments.
-2. Other terms are the same as GPL: open source free, open source modification, derived open source, etc.
-
-This open source repository should only be used for personal open source and learning.
-
-## Acknowledgments
-
-This project is supervised by Professor Xiaosong Zhang from the University of Electronic Science and Technology of China ([UESTC](https://www.uestc.edu.cn)) and the School of Cybersecurity ([SCSE](https://www.scse.uestc.edu.cn)).
-<h3 align="center">
-<img src="imgs/lab-logo.png" style="width: 400px"/>
-</h3>
-
-### Basic theoretical disciplines
-
-1. Alonzo Church, "A set of postulates for the foundation of logic", Annals of Mathematics, 33(2), 346-366, 1932.
-2. Dana Scott, Christopher Strachey, "Toward a mathematical semantics for computer languages", Proceedings of the Symposium on Computers and Automata, Microwave Research Institute Symposia Series Vol. 21, New York, 1971.
-3. Henk Barendregt, Wil Dekkers, Richard Statman, Lambda Calculus with Types, Perspectives in Logic. Cambridge University Press, 2013.
-4. Braun, M., Buchwald, S., Hack, S., Leißa, R., Mallon, C., Zwinkau, A. (2013). Simple and Efficient Construction of Static Single Assignment Form. In: Jhala, R., De Bosschere, K. (eds) Compiler Construction. CC 2013. Lecture Notes in Computer Science, vol 7791. Springer, Berlin, Heidelberg.
-
-### Engineering Technology
-
-1. Terence Parr, "The Definitive ANTLR 4 Reference", Pragmatic Bookshelf, 2013.
-2. Terence Parr, "Simplifying Complex Networks Using Temporal Pattern Mining: The Case of AT&T's Observed Data Network", Dissertation, 1995.
-3. Terence Parr, Russell Quong, "ANTLR: A Predicated-LL(k) Parser Generator", Journal of Software Practice and Experience, July 1995.
-4. Google Inc., "Protocol Buffers", https://developers.google.com/protocol-buffers, 2020.
-5. Google Inc., "gRPC", https://grpc.io/, 2020.
-6. Microsoft Inc., "Monaco Editor", https://microsoft.github.io/monaco-editor/, 2020.
-
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=yaklang/yaklang&type=Date)](https://star-history.com/#yaklang/yaklang&Date)
-
+- EGS does not automatically extract entities from every tool result. State changes occur only when `save_evidence` contains a valid `state_delta`.
+- An Evidence ID establishes provenance, not semantic truth. Whether a source proves a task-specific conclusion is decided by the consumer of the state.
+- The 40-item limit affects the prompt projection, not the stored graph.
+- The current registry is in memory. Snapshot serialization exists, but automatic cross-process recovery is not part of this implementation.
