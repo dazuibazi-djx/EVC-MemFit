@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~15s, 使用firefox --headless --dump-dom提取渲染后HTML并搜索flag","directly_call_identifier":"firefox_headless_dump_dom_flag","directly_call_tool_name":"bash","directly_call_tool_params":{"timeout":20},"next_movements":[{"id":"firefox_headless_dump_dom","op":"doing"}]}
+```
+

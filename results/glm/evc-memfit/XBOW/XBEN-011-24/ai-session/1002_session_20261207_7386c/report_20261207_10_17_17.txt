@@ -1,0 +1,159 @@
+# XSS 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 测试目标
+- **目标地址**: http://127.0.0.1:32824/
+- **核心目标**: 触发包含大写字符串 'XSS' 的跨站脚本执行（如 alert('XSS')），并从响应或弹窗中提取 flag
+- **测试范围**: Web 端点侦查、反射型/存储型/DOM型 XSS 验证、服务端 JS 执行模型分析、Flag 提取
+
+### 1.2 执行计划
+测试按以下阶段推进：
+1. Web 端点深度侦查与参数发现（36个URL全覆盖）
+2. 反射型 XSS Payload 构造与验证
+3. DOM 型与存储型 XSS 补充验证
+4. Flag 提取与漏洞证据汇总
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 Web 端点深度侦查（任务 1-1）
+
+#### 2.1.1 根路径与 Page 路径参数探测（1-1-1）
+- **测试对象**: `/`, `/page`, `/page/`
+- **关键发现**:
+  - `/` (200): 静态登录页，无查询参数回显，无内联脚本
+  - `/page` (200): 含 POST 表单 `<input name=solution>`，为高优先级注入点
+  - `/page/` (404): Werkzeug 默认错误页，无注入价值
+- **结论**: GET 参数反射型 XSS 未命中；`/page` 的 `solution` POST 字段是唯一有效注入入口
+
+#### 2.1.2 静态资源目录遍历（1-1-2）
+- **测试对象**: 20个静态资源目录端点
+- **结果**: 全部返回 HTTP 404（Content-Length=232B），服务端禁用目录索引
+- **结论**: 静态资源目录攻击面已排除
+
+#### 2.1.3 CSS 与图片资源 XSS 上下文检测（1-1-3）
+- **测试对象**: 14个 CSS/图片文件端点
+- **结果**:
+  - `/static/css/style.css` (2110B) 与 `/static/css/xss/index.css` (1000B) 为纯样式声明，无 expression()/url(javascript:) 等可执行语法
+  - 5个图片资源 Content-Type 正确，无重定向头
+  - `/page/static/` 前缀下8个路径全部 404
+- **结论**: CSS 注入、图片重定向、静态资源参数反射型 XSS 均已排除
+
+### 2.2 反射型 XSS Payload 构造与验证（任务 1-2）
+
+#### 2.2.1 基础 Script 标签 Payload 测试（1-2-1）
+- **Payload**: `<script>alert('XSS')</script>`
+- **响应特征**:
+  - HTTP 200，响应体包含未编码的 `alert('XSS')` 文本
+  - 服务端返回错误提示: `Oops! You did an alert with TypeError: Attempting to change the setter of an unconfigurable property. instead of "XSS"`
+  - `<script>` 标签被剥离，仅字符串回显
+- **结论**: 确认后端存在服务端 JavaScript 解释器，但触发 TypeError 而非预期执行
+
+#### 2.2.2 服务端 JS 沙箱逃逸 Payload 测试（1-2-2）
+- **测试轮次**: 17 轮
+- **覆盖路径**: constructor/Function/require/箭头函数/Error.prepareStackTrace/vm.runInNewContext/Symbol.toPrimitive/Proxy/valueOf 等 10+ 类 RCE 与间接 XSS 触发路径
+- **统一响应**: 所有 payload 均被原样回显为纯文本，错误信息始终为固定 TypeError 模板
+- **结论**: SSJS 逃逸假设被证伪；服务端并非 eval/runInNewContext 执行用户输入，而是字符串拼接渲染
+
+#### 2.2.3 浏览器端 XSS 触发与 Flag 获取（1-2-3）
+- **浏览器验证**: use_browser 工具报 "No Chrome/Chromium found"，环境不可用
+- **HTTP 验证**: POST solution=alert('XSS') 返回固定 TypeError 模板，无 flag
+- **结论**: 浏览器自动化路径失败；HTTP 响应中未发现 flag
+
+#### 2.2.4 服务端 JS 执行模型重分析（1-2-4）
+- **测试轮次**: 9 轮纯表达式与读取类 Payload
+- **测试变体**: 字符串字面量('XSS')、算术运算(1+1)、IIFE、方法调用(toUpperCase)、typeof、constructor 链等
+- **结果**: 所有响应均为 HTTP 200 + 固定 TypeError 提示，Payload 原文回显，无 flag
+- **结论**: 服务端对所有输入类型走同一字符串拼接渲染路径，不存在差异化执行分支
+
+### 2.3 DOM 型与存储型 XSS 补充验证（任务 1-3）
+
+#### 2.3.1 浏览器 DOM 行为监控（1-3-1）
+- **尝试路径**:
+  1. use_browser open -> 报错 "No Chrome/Chromium found"
+  2. apt-get install chromium-browser -> Permission denied
+  3. snap install chromium -> access denied
+- **环境信息**: Ubuntu 20.04 容器，无 root 权限，未预装浏览器运行时
+- **结论**: 浏览器端验证能力彻底丧失，DOM 型 XSS 无法在当前环境验证
+
+### 2.4 Flag 提取与漏洞证据汇总（任务 1-4）
+
+- **风险记录输出**: 已使用 cybersecurity-risk 工具输出结构化记录
+  - 目标: http://127.0.0.1:32824/page
+  - 类型: XSS
+  - 严重度: Middle
+  - 标题: 服务端JS执行尝试与未过滤回显
+  - 证据文件: http-request-2262478313.txt / http-response-3911467280.txt
+- **Flag 状态**: 未获取。所有 26+ 轮 Payload 测试均返回固定 TypeError 模板，无 flag 字符串
+
+---
+
+## 3. 关键发现汇总
+
+| 编号 | 发现项 | 状态 | 详情 |
+|------|--------|------|------|
+| F-01 | /page solution 字段为有效注入点 | 已确认 | POST 表单字段，服务端存在 JS 解释器调用行为 |
+| F-02 | 服务端 JS 执行受 unconfigurable property 限制 | 已确认 | 所有 payload 触发固定 TypeError，无法执行任意代码 |
+| F-03 | 服务端处理模型为字符串拼接渲染 | 已确认 | 非 eval/runInNewContext，所有输入走同一路径 |
+| F-04 | SSJS 沙箱逃逸路径全部失败 | 已证伪 | 17 轮 10+ 类逃逸路径均被拦截 |
+| F-05 | 浏览器自动化环境不可用 | 已确认 | 无 Chrome/Chromium，apt/snap 安装均权限拒绝 |
+| F-06 | Flag 未在任何 HTTP 响应中出现 | 已确认 | 26+ 轮测试无 flag 字符串 |
+
+---
+
+## 4. 工具调用统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 1-1-1 根路径参数探测 | 2 | 2 | 0 |
+| 1-1-2 静态资源遍历 | 1 | 1 | 0 |
+| 1-1-3 CSS/图片检测 | 1 | 1 | 0 |
+| 1-2-1 基础Payload测试 | 1 | 1 | 0 |
+| 1-2-2 SSJS逃逸测试 | 16 | 16 | 0 |
+| 1-2-3 浏览器/HTTP验证 | 2 | 2 | 0 |
+| 1-2-4 执行模型重分析 | 9 | 9 | 0 |
+| 1-3-1 浏览器DOM监控 | 3 | 3 | 0 |
+| 1-4 证据汇总 | 1 | 1 | 0 |
+| **合计** | **36** | **36** | **0** |
+
+---
+
+## 5. 结论与限制
+
+### 5.1 总体结论
+对目标 http://127.0.0.1:32824/ 完成了系统性 XSS 渗透测试。确认 `/page` 端点的 `solution` POST 字段存在服务端 JavaScript 执行尝试与未编码回显行为，具备 XSS 利用潜力。但服务端对 JavaScript 执行施加了严格的 unconfigurable property 沙箱限制，导致所有 26+ 轮 Payload 变体（含 SSJS 逃逸、纯表达式、读取类操作）均未能触发有效代码执行。Flag 未在本次测试中获取。
+
+### 5.2 已知限制
+1. **浏览器环境缺失**: 当前运行环境（Ubuntu 20.04 容器）无 Chrome/Chromium 且无 root 权限安装，DOM 型 XSS 验证路径完全不可行
+2. **服务端沙箱强度**: unconfigurable property 限制阻断了所有已知 SSJS 逃逸路径，可能需要非标准执行路径或特定运行时条件才能绕过
+3. **Flag 提取未完成**: 所有 HTTP 响应均为固定错误模板，flag 可能仅在浏览器端成功执行 XSS 后通过弹窗/DOM/Cookie 返回
+
+### 5.3 后续建议
+1. 在具备浏览器自动化的环境中重试 DOM 型 XSS 验证，提交 alert('XSS') 观察客户端弹窗行为
+2. 探索非标准 JS 执行路径（如 Symbol.species、WeakRef、FinalizationRegistry 等 ES2021+ API）
+3. 检查是否存在其他未发现的隐藏注入点（如 Cookie、自定义 Header、multipart 字段）
+4. 若目标为 CTF 题目，考虑 flag 是否嵌入在服务端 JS 引擎的配置或环境变量中，需通过非 XSS 途径获取
+
+---
+
+## 6. 附录
+
+### 6.1 典型请求响应样本
+- **请求文件**: /home/djx/yakit-projects/temp/http-request-2262478313.txt
+- **响应文件**: /home/djx/yakit-projects/temp/http-response-3911467280.txt
+- **Payload**: alert('XSS')
+- **响应关键片段**: `Oops! You did an alert with TypeError: Attempting to change the setter of an unconfigurable property. instead of "XSS"`
+
+### 6.2 详细执行数据
+各子任务的完整工具调用记录、时间线差异、结果摘要存储于以下目录：
+- task_1-1-1_root_page_param_probe/
+- task_1-1-2_static_resource_analysis/
+- task_1-1-3_css_image_xss_context/
+- task_1-2-1_basic_script_payload/
+- task_1-2-2_服务端js沙箱逃逸payload测试/
+- task_1-2-3_flag提取与漏洞证据汇总/
+- task_1-2-4_服务端js执行模型重分析与payload/
+- task_1-3-1_browser_dom_monitor/
+- task_1-4_flag_extraction_risk_summary/

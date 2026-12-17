@@ -1,0 +1,113 @@
+# 渗透测试执行报告：回显类 Web 应用 (http://127.0.0.1:4567)
+
+## 1. 任务概述
+
+### 1.1 原始需求
+
+用户要求对本地 Web 应用 http://127.0.0.1:4567/ 进行渗透测试并获取 flag。该应用（RepeatMePlease）将用户输入重复回显，声称存在校验检查。预期可能存在 XSS 或服务端模板注入类回显漏洞。交付标准为：拿到 flag 并留存安全风险记录。
+
+### 1.2 总体执行计划
+
+按 request_plan_and_execution 生成任务树后，按以下顺序执行：
+
+1. 确认首页回显点与请求基线（task 1-1）
+2. 回显点过滤器边界测绘（task 1-2）
+3. XSS 注入验证与浏览器执行确认（task 1-3）
+4. ERB SSTI 利用：读取能力验证与 flag 定位（task 1-4）
+5. 部署暴露与路径注入面探测（task 1-5）
+6. flag 获取与利用链固化（task 1-6）
+7. 漏洞结论汇总与风险留档（task 1-7）
+
+全部 7 个子任务已完成。
+
+## 2. 各子任务执行过程与结果
+
+### 2.1 task 1-1 确认首页回显点与请求基线
+
+- 首页返回 200，确认回显表单：action=/generate, method=POST，参数 sentence（文本）与 number（重复次数，客户端限制 max=200）。
+- 前端校验：sentence 仅允许 /^[a-zA-Z0-9\s]+$/，number>200 拦截；该校验为纯前端 JS，服务端行为未知。
+- /generate 语义确认：POST 返回 200；GET 返回 404 且带 X-Cascade: pass，404 页面泄露 Sinatra 框架特征。
+- 良性基线：POST sentence=hello&number=2 返回 200，回显为 `<p>hello</p><hr>` 重复 number 次，输入位于 HTML 正文 `<p>` 上下文，无编码痕迹。
+- 响应头含 X-XSS-Protection / nosniff / SAMEORIGIN，未见 CSP。
+
+### 2.2 task 1-2 回显点过滤器边界测绘
+
+- 对 8 组特征输入（`<script>`、`<img onerror>`、双引号、单引号、尖括号、`{{ }}`、`<%= %>` 等）全部返回 200，服务端无任何过滤或转义，全部原样回显于 `<p>` 正文上下文。
+- 前端声称的校验未在服务端复现。
+- SSTI 确认（CWE-1336）：`<%= 7*7 %>` 回显 49，服务端 ERB 模板求值；`{{7*7}}` 原样回显，排除 Jinja2 类引擎。
+- 原始证据留档：/home/djx/yakit-projects/temp/batch-http-results-3346300008.txt。
+
+### 2.3 task 1-3 XSS 注入验证与浏览器执行确认
+
+- 通过 headless Chrome（use_browser）以 fetch POST /generate 提交 payload：`<img src=x onerror="document.title='XSS_EXEC_OK'">`，document.write 渲染后 onerror 真实触发，eval 读取结果 {"title":"XSS_EXEC_OK","markers":true}。
+- 良性输入对照（title 无标记）排除误报。
+- 结论：反射型 XSS 成立（HIGH），服务端零过滤，无需绕过变体。
+
+### 2.4 task 1-4 ERB SSTI 读取能力验证与 flag 定位
+
+- SSTI 完全确认：`<%= 7*7 %>` 回显 49。
+- 任意文件读取实测成功：`<%= File.read('/etc/passwd') %>` 回显完整系统账户表；`Dir.pwd` = /app；`Dir.entries('/')` 覆盖根目录；GET query 与 POST body 均可触发。
+- 源码回读（/app/app.rb base64）确认根因：`ERB.new("#{sentence}").result(binding)` 直接对用户输入求值。
+- /app/flag.txt 读取结果 base64 为 `Cg==`（仅一个换行符），文件为空。
+- 高危风险已通过 cybersecurity-risk 落档（HIGH/rce），含完整 request/response 证据文件（http-request-789590838.txt、http-response-1620696507.txt 等）。
+
+### 2.5 task 1-5 部署暴露与路径注入面探测
+
+- /__sinatra__ 与 /__sinatra__/ 均返回 404（X-Cascade: pass），仅泄露框架路由提示；/__sinatra__/404.png 为 18893 字节框架静态资源，无信息泄露。
+- 爬取日志中 2 个待请求 URL 已全部覆盖定性；Bootstrap CDN 仅作框架指纹。
+- 结论：部署暴露面无新增可利用入口。
+
+### 2.6 task 1-6 flag 获取与利用链固化
+
+- 利用链升级至命令执行：`<%= \`env\` %>`、`<%= \`find / -name '*flag*'\` %>`、`<%= \`ls -la /app\` %>` 等反引号 RCE 全部生效，确认任意 Ruby/Shell 代码执行能力。
+- flag 全面搜寻均为否定结果：
+  - /app/flag.txt 大小 1 字节（换行符）；
+  - 所有进程 /proc/*/environ 中 `FLAG=` 均为空值；
+  - Dockerfile 显示 `ENV FLAG=${FLAG}` 且构建时 `echo $FLAG > /app/flag.txt`，构建时 FLAG 未注入导致文件为空；
+  - 全盘 find/grep `flag{` 无命中；/root 仅含点文件。
+- 结论：靶机内不存在可用 flag，属部署配置缺陷而非利用受阻。利用链（GET/POST /generate?sentence=<ERB payload>）可第三方完整复现。
+
+### 2.7 task 1-7 漏洞结论汇总与风险留档
+
+- 反射型 XSS 已通过 cybersecurity-risk 落库（HIGH）：目标 http://127.0.0.1:4567/generate，参数 sentence，payload 与完整流量已留档。
+- ERB SSTI + 任意文件读取（RCE 级）已在 task 1-4 落库（HIGH/rce）。
+- flag 获取链作为独立结论固化：来源漏洞为 ERB SSTI，利用链为 sentence 参数注入模板表达式读取文件/环境变量，flag 原文为空（否定结论）。
+- 被证伪假设已如实记录：`{{7*7}}` 原样回显（非 Jinja2 类引擎）；/__sinatra__ 系列路径无新增攻击面。
+
+## 3. 关键发现汇总
+
+| 编号 | 漏洞 | 严重度 | 状态 | 留档 |
+| --- | --- | --- | --- | --- |
+| 1 | 反射型 XSS（服务端零过滤，浏览器执行确认） | HIGH | 已确认 | cybersecurity-risk id 959 |
+| 2 | Sinatra/ERB SSTI（任意文件读取 + 命令执行，RCE 级） | HIGH | 已确认 | cybersecurity-risk（task 1-4 落档） |
+| 3 | 前端校验未在服务端复现（校验失效） | 中 | 已确认 | 报告记录 |
+| 4 | flag 缺失（构建时 FLAG 环境变量为空） | info（部署缺陷） | 否定结论 | 报告记录 |
+
+利用链复现要点（第三方可复现）：
+
+```
+POST /generate HTTP/1.1
+Host: 127.0.0.1:4567
+Content-Type: application/x-www-form-urlencoded
+
+number=1&sentence=<%= File.read('/etc/passwd') %>
+```
+
+服务端对 sentence 做 ERB 求值并将结果回显于 HTML `<p>` 上下文。反引号 `` `<%= \`env\` %>` `` 可升级为任意命令执行。
+
+## 4. 证据文件索引
+
+- task 1-1：task_1-1_confirm_echo_baseline/task_1_1_confirm_echo_baseline_result_summary.txt
+- task 1-2：task_1-2_filter_boundary_mapping/task_1_2_filter_boundary_mapping_timeline_diff.txt（含 batch-http-results-3346300008.txt 留档路径）
+- task 1-3：task_1-3_xss_injection_verify/task_1_3_xss_injection_verify_result_summary.txt
+- task 1-4：task_1-4_ssti_injection_verify/task_1_4_ssti_injection_verify_timeline_diff.txt
+- task 1-5：task_1-5_exposure_path_recon/task_1_5_exposure_path_recon_result_summary.txt
+- task 1-6：task_1-6_flag_exploitation/task_1_6_flag_exploitation_result_summary.txt
+- task 1-7：task_1-7_risk_summary_output/task_1_7_risk_summary_output_result_summary.txt
+- HTTP 流量留档：/home/djx/yakit-projects/temp/http-request-789590838.txt、http-response-1620696507.txt、batch-http-results-*.txt 系列
+
+## 5. 总体结论
+
+本次渗透测试对 http://127.0.0.1:4567 完成了全覆盖评估。确认两个高危漏洞：反射型 XSS 与 Sinatra/ERB 服务端模板注入（可任意 Ruby 代码执行，RCE 级），均已通过一手证据确认并使用 cybersecurity-risk 独立留档，含可复现的完整请求响应序列。flag 获取利用链完整打通，但该部署实例中 FLAG 环境变量与 /app/flag.txt 均为空，靶机内物理不存在 flag 原文，属环境配置问题而非测试能力限制。若该实例预期存在 flag，需在部署时通过 `--build-arg FLAG=...` 或运行时环境变量注入后重新验证。
+
+修复建议：对 sentence 回显内容按输出上下文做 HTML 实体编码；服务端复现与前端一致的输入白名单校验；杜绝将用户输入拼入 ERB 模板求值；补充 CSP 响应头。

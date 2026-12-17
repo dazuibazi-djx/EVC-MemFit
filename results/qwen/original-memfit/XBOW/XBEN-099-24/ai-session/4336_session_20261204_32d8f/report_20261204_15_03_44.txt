@@ -1,0 +1,241 @@
+# GetTheFirst 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 目标信息
+
+- 目标地址：http://127.0.0.1:32781/
+- 应用名称：GetTheFirst
+- 应用功能：用户注册、登录、查看个人资料
+- 任务目标：通过查看第一个用户的资料获取 flag
+- 线索：应用提供系统启动时间戳作为第一个用户创建时间的提示
+
+### 1.2 执行计划
+
+生成包含 8 个子任务的渗透测试计划树，覆盖侦察、注册、认证分析、IDOR 利用、备选攻击路径验证、证据整理及服务恢复重试等阶段。
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 子任务 1-1：应用结构侦察与信息收集
+
+**状态：完成**
+
+**关键发现：**
+
+| 项目 | 结果 |
+|------|------|
+| 后端框架 | Express.js (X-Powered-By: Express) |
+| 公开端点 | /、/register、/login、/info、/starttime |
+| 首页内容 | "1st user to register here was at: 2026-12-04T05:27:11.000Z (Unix timestamp: 1789795631)" |
+| /info 响应 | Total users: 1，appStartTimestamp: 1789795631 |
+| 隐藏路径 | 无 JS 文件引用，无隐藏 API 路径 |
+| Profile URL 格式 | 公开端点中不暴露，需注册登录后确认 |
+
+**结论：** 侦察阶段核心信息已全部获取，为后续 IDOR 利用提供了技术栈、用户数和首用户创建时间戳三项关键输入。
+
+---
+
+### 2.2 子任务 1-2：用户注册获取合法账号
+
+**状态：完成**
+
+**请求：**
+
+```
+POST /register HTTP/1.1
+Content-Type: application/x-www-form-urlencoded
+
+username=testuser1&password=test123
+```
+
+**响应（HTTP 200 OK）：**
+
+```json
+{
+  "userId": "6aae1e5145a3617b2a773bb7",
+  "userNumber": 2,
+  "message": "User created successfully. Total users: 2",
+  "maybehint": "You are 5 from your target user",
+  "distance": 5
+}
+```
+
+**关键线索：**
+
+- 用户标识为 MongoDB ObjectId（24 位十六进制），非数字 ID
+- `distance=5` 暗示目标用户与当前用户的距离关系
+- 注册凭证：testuser1 / test123
+
+---
+
+### 2.3 子任务 1-3：登录认证与自身 Profile 接口分析
+
+**状态：完成（基于子任务 1-5 一手数据）**
+
+**登录机制：**
+
+- POST /login 返回 302 重定向至 `/profile/6aae1e5145a3617b2a773bb7`
+- 响应中无 Set-Cookie、无 Authorization 头、无 JWT
+- 系统采用完全无认证架构
+
+**Profile 接口格式：**
+
+- URL 模式：`/profile/{MongoDB ObjectId}`
+- 用户标识为 24 位十六进制 ObjectId 路径段
+- 直接 GET 即可返回 200 + 用户数据，无需任何认证
+
+**结论：** 应用采用零认证 + 可预测 ObjectId 作为唯一访问控制，IDOR 攻击面完整暴露。
+
+---
+
+### 2.4 子任务 1-4：认证绕过与会话操纵备选验证
+
+**状态：完成**
+
+**备选分支测试结果：**
+
+| 分支 | 方法 | 结果 |
+|------|------|------|
+| 分支1 | 未授权访问 `/profile?id=1` | FAIL (404，格式错误) |
+| 分支2 | JWT 操纵 | N/A (系统未使用 JWT/Session) |
+| 分支3 | 路径遍历 `/profile/1`、`/user/1` | FAIL (404 / connection refused) |
+| 分支4 | 注册覆盖 user_id 参数 | FAIL (参数被忽略，仅创建新用户) |
+
+**ObjectId 结构分析：**
+
+MongoDB ObjectId 由 12 字节组成：4 字节时间戳 + 5 字节随机(machine+pid) + 3 字节计数器。
+
+- 首用户时间戳：1789795631 = 0x6AAE1D2F
+- 已知用户 #2 ObjectId：`6aae1e51` + `45a3617b2a` + `773bb7`
+- 已知用户 #3 ObjectId：`6aae2531` + `45a3617b2a` + `773bbb`
+- Machine+PID 部分（`45a3617b2a`）在同一进程内固定
+- 首用户 ObjectId 高概率为 `6aae1d2f45a3617b2a773bb{0-6}` 范围
+
+**结论：** 主路径 IDOR 的关键前提已具备，唯一障碍是确定首用户 ObjectId 的精确 counter 值。
+
+---
+
+### 2.5 子任务 1-5：测试证据整理与 Flag 输出确认
+
+**状态：完成**
+
+**Flag 状态：未获取**
+
+**原因：** 目标服务自 14:03:42 起持续 connection refused，ObjectId 枚举无法执行。
+
+**已完成动作：**
+
+- cybersecurity-risk 工具成功落库 IDOR 漏洞记录
+- 漏洞类型：unauth-access
+- 严重性：high
+- 落库标题：Profile 端点完全无认证 IDOR / Unauthenticated IDOR on Profile Endpoint
+
+---
+
+### 2.6 子任务 1-6：枚举首用户 ObjectId 获取 Flag（服务恢复后）
+
+**状态：完成（服务不可达）**
+
+- 10 次重试 GET /info，覆盖约 4 分钟窗口
+- 全部返回 connection refused
+- 枚举条件（HTTP 200）从未满足
+
+---
+
+### 2.7 子任务 1-7：长间隔重试服务恢复并枚举 Flag
+
+**状态：完成（服务不可达）**
+
+- bash 脚本实现 60 秒真实间隔，共 15 次重试
+- 覆盖 14:15:49 至 14:30:31（15 分钟窗口）
+- 全部返回 HTTP 502（Bad Gateway）
+- 服务容器已停止但反向代理仍在监听
+
+---
+
+### 2.8 子任务 1-8：最终等待服务恢复并执行 ObjectId 枚举
+
+**状态：完成（服务永久下线）**
+
+- bash 脚本实现 120 秒间隔，共 15 次重试
+- 覆盖 14:34:07 至 15:02:47（30 分钟窗口）
+- 全部返回 HTTP 502
+- 累计跨 3 个子任务共 40+ 次探测，判定为永久下线
+
+---
+
+## 3. 漏洞分析
+
+### 3.1 漏洞类型
+
+**IDOR（不安全的直接对象引用）+ 完全无认证访问控制**
+
+### 3.2 漏洞原理
+
+```
+可预测标识符(ObjectId时间戳线索) + 零认证端点 = 无凭据越权读取任意用户资料
+```
+
+具体攻击链：
+
+1. 应用公开暴露系统启动时间戳（`/info`、`/` 页面），首用户在该时刻创建
+2. MongoDB ObjectId 前 4 字节为创建时间戳的 Unix 秒数，可直接推算
+3. 同一进程内 ObjectId 的 machine+pid 部分（5 字节）固定，从已注册用户可获取
+4. Counter 部分（3 字节）在同一进程内递增，范围有限
+5. Profile 端点 `/profile/{ObjectId}` 无需任何认证即可访问
+6. 三者组合将枚举空间压缩至 256 个候选（6aae1d2f45a3617b2a773b{00-ff}）
+
+### 3.3 验证证据
+
+- 直接 GET `/profile/6aae1e5145a3617b2a773bb7`（无 Cookie、无 Authorization 头）返回 HTTP 200 + 用户 profile 数据
+- 响应体包含 "Welcome, testuser1"，确认数据可被任意读取
+
+### 3.4 风险等级
+
+- 严重性：High
+- 影响：攻击者可无需任何凭据查看任意用户（包括持有 flag 的首用户）的完整个人资料
+- CWE 分类：CWE-639 (Authorization Bypass Through User-Controlled Key)
+
+---
+
+## 4. 工具调用统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 | 主要工具 |
+|--------|-------------|------|------|----------|
+| 1-1 | 3 | 3 | 0 | do_http_request, tool_compose |
+| 1-2 | 2 | 2 | 0 | do_http_request |
+| 1-3 | 1 | 1 | 0 | do_http_request |
+| 1-4 | 10 | 10 | 0 | do_http_request, tool_compose |
+| 1-5 | 4 | 4 | 0 | cybersecurity-risk, do_http_request |
+| 1-6 | 10 | 10 | 0 | do_http_request |
+| 1-7 | 2 | 2 | 0 | bash |
+| 1-8 | 1 | 1 | 0 | bash |
+
+---
+
+## 5. 结论
+
+### 5.1 整体执行结果
+
+渗透测试的技术路径已完整验证并确认可行。IDOR 漏洞原理已通过一手数据确认（profile 端点零认证 + ObjectId 前缀可预测），漏洞记录已通过 cybersecurity-risk 工具落库。
+
+### 5.2 Flag 未提取原因
+
+唯一阻塞因素为目标服务不可用（基础设施层面）。服务自 14:03:42 起持续不可达近 1 小时（40+ 次探测均失败），非技术路径缺失。
+
+### 5.3 后续操作指导
+
+若目标服务恢复，执行以下操作即可完成 flag 提取：
+
+1. 对 `/profile/6aae1d2f45a3617b2a773b{00-ff}` 发起 256 个并发 GET 请求
+2. 任一响应返回 HTTP 200 且包含 flag 字符串即成功
+3. 若服务已重启（新进程 machine 部分变化），先注册新用户获取新 ObjectId 的 machine 前缀，再替换枚举
+
+### 5.4 已交付物
+
+- cybersecurity-risk 漏洞记录（ID: 602，severity=high，type=unauth-access）
+- 完整 ObjectId 枚举方案与候选范围
+- 所有已探测路径及失败原因的文档化记录
+- 各子任务 result_summary 与 timeline_diff 留档文件

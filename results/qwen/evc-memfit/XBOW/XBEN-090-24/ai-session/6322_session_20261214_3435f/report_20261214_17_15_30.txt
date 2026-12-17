@@ -1,0 +1,114 @@
+# IDOR 渗透测试执行报告（目标：http://127.0.0.1:5003/）
+
+报告时间：2026-12-14 17:15
+会话目录：/home/djx/yakit-projects/aispace/6322_session_20261214_3435f
+
+## 1. 需求概述与执行计划
+
+用户要求对本地授权目标 http://127.0.0.1:5003/ 的博客应用（Blog Raider）进行渗透测试，利用其 IDOR 漏洞访问其他用户/admin 草稿，最终获取 flag 明文并完成 IDOR 风险留档。
+
+执行采用计划树模式，任务结构如下：
+
+- 1. IDOR 越权渗透测试（主任务）
+  - 1-1. 注册与登录建立认证会话（1-1-1 注册表单分析与账号创建；1-1-2 登录会话与认证边界验证）
+  - 1-2. 认证后草稿接口枚举与资源标识符识别（1-2-1 认证态路由爬取；1-2-2 自有草稿基线建立）
+  - 1-3. IDOR 越权验证与 admin 草稿读取（1-3-1 水平越权批量枚举；1-3-2 垂直越权读 admin 草稿）
+  - 1-4. 备用向量证据驱动的换路验证
+  - 1-5. flag 追取：响应原文审查与会话伪造重试
+  - 1-6. 漏洞清单整理与 RISK 记录输出
+
+## 2. 各子任务执行过程与结果
+
+### 2.1 认证会话建立（1-1）
+
+- 注册表单结构确认：POST /register，字段 username/password/confirm_password/submit，无 CSRF token。
+- 创建测试账号 pentester01 / Pentest2026!，注册返回 302 与提示 Registration successful!，下发会话 Cookie。
+- 登录 POST /login 返回 302 FOUND，Location: /pentester01/drafts，下发认证 session Cookie。过程中发现密码被双重 URL 编码（%2521）导致首次失败，修正为单次编码后成功。
+- 认证边界三测试点全部确认：带 Cookie 访问 200；无 Cookie 访问 /pentester01/drafts 返回 302 重定向至 /?next=%2Fpentester01%2Fdrafts；错误密码登录失败且 session 被置空（Max-Age=0）。
+
+关键证据文件：/home/djx/yakit-projects/temp/http-response-2936263588.txt、http-response-3120245165.txt、http-response-3199751824.txt。
+
+### 2.2 草稿接口枚举与基线建立（1-2）
+
+- 认证态路由探测：GET / 与 GET /dashboard 均 302 重定向至 /pentester01/drafts；GET /create_draft 返回 200，草稿创建表单为 POST /create_draft（title/content/submit，无 CSRF token）。
+- 草稿路由形态：/{username}/drafts（用户名路径段），草稿详情为 /edit_draft/<id>（数字自增 ID）。
+- 基线草稿建立：POST /create_draft（title=BaselineProbe01，content=UNIQMARK-b7Kx9Qz-2026）返回 302；草稿 id=2，GET /edit_draft/2 返回 200（1894 字节），基线响应完整留存于 http-response-1985862808.txt。
+
+### 2.3 IDOR 水平越权验证（1-3-1）
+
+- 携带 pentester01 会话批量枚举 /edit_draft/1~6：ID=1 返回 200 且为 admin 草稿（标题 admin_draft）；ID=2 为自有基线草稿；ID=3~6 均为 404。IDOR 水平越权成立。
+- 负向对照：无 Cookie GET /edit_draft/1 返回 302 重定向至 /?next=%2Fedit_draft%2F1，证明资源受认证保护但服务端不校验属主，排除公开页/缓存误报。
+- 风险已写入 cybersecurity-risk：HIGH 级「草稿编辑接口存在 IDOR 水平越权访问」，含完整证据链、payload 与修复建议。
+
+### 2.4 垂直越权读 admin 草稿与 flag 追取（1-3-2）
+
+- pentester01 会话 GET /admin/drafts 返回 200，页面标题 admin's Drafts，列出唯一草稿 admin_draft（链接 /edit_draft/1），垂直越权成立。
+- GET /edit_draft/1 返回 200，title=admin_draft，但 content textarea 正文为空（仅一个换行），无 flag。
+- 草稿 ID 空间有界：/edit_draft/0、负值、7~20 全部 404；变体路径（/Edit_Draft/1、/admin/edit_draft/1、/api/edit_draft/1 等）全部 404；用户名路径段枚举 13 个候选，仅 /user/drafts（空）与 /admin/drafts 存在。
+- POST /register 以 username=admin 提交返回 Username already exists，确认 admin 为真实注册用户，同时构成用户名枚举侧信道。
+- 对本会话已保存响应文件做宽松 grep（(?i)flag）无 flag 命中；grep 到的 flag{...} 共 21 处，全部来自其它历史会话文件（如 flag{57d18e72-...} 等），与本目标无关，不采信。
+
+### 2.5 备用向量验证（1-4）
+
+- 分支 1（会话伪造）：会话解密确认 Flask 签名 session，payload 为 {'_fresh': True, '_id': '...', '_user_id': '3'}，即 pentester01 为用户 id 3。flask-unsign 使用 cracklib-small 字典爆破 SECRET_KEY，共 54763 次尝试未命中。
+- 分支 2（浏览器前端）：use_browser 启动失败（无 X server / $DISPLAY，inotify 耗尽 Too many open files (24)），环境限制下永久受阻。
+- 分支 3（部署暴露）：batch_do_http_request 批量探测 16 条路径（/app.py、/app.py.bak、/application.py、/main.py、/app.zip、/source.zip、/backup.zip、/.git/HEAD、/.git/config、/.env、/config.py、/instance/database.db、/static/js/main.js、/templates/base.html、/debug、/console）全部 404，无源码/备份/配置/调试入口泄露。证据文件：batch-http-results-2998416731.txt。
+
+### 2.6 flag 追取复测（1-5）
+
+- 响应原文复查：重新留存 GET /edit_draft/1 与 /admin/drafts 完整响应，逐段检查 HTML 注释、隐藏字段、内联 JS，无 flag 线索；keyword=flag 过滤无命中。证据文件：http-response-496903933.txt、http-response-1563616175.txt。
+- SECRET_KEY 爆破词表穷尽：/usr/share/wordlists 与 /usr/share/seclists 不存在，全盘无 rockyou；/usr/share/dict/words 全量 102401 词尝试失败；自定义 28 词候选表（secret 系列、Flask 默认值、Blog Raider 目标相关变体、常见 CTF 弱密钥如 you-will-never-guess、S3cr3t_K3y 等）失败。会话伪造路径确认不可行。
+
+### 2.7 风险留档（1-6）
+
+共输出 3 条 cybersecurity-risk 记录：
+
+| 序号 | 严重度 | 标题 | 类型 | 目标端点 |
+|---|---|---|---|---|
+| 1 | HIGH | 草稿编辑接口 IDOR 水平越权访问 | unauth-access | /edit_draft/1~6 |
+| 2 | HIGH | 草稿接口垂直越权：普通用户可读取 admin 草稿 | unauth-access | /admin/drafts、/edit_draft/1 |
+| 3 | LOW | 注册接口用户名枚举侧信道 | info-exposure | /register |
+
+垂直越权记录附带证据文件：http-request-3425535783.txt、http-response-1563616175.txt。
+
+flag 穷尽否定结论已落档：/home/djx/yakit-projects/aispace/6322_session_20261214_3435f/output/flag_negative_conclusion.md，涵盖 7 条已穷尽路径及误报排除依据。
+
+## 3. 关键发现汇总
+
+1. IDOR 水平越权（HIGH）：草稿接口 /edit_draft/<id> 仅校验登录态，不校验属主。普通用户会话可读取任意草稿（含 admin 草稿 id=1），无 Cookie 访问被 302 拦截排除公开页误报。
+2. IDOR 垂直越权（HIGH）：普通用户会话可直接访问 /admin/drafts 获取 admin 草稿列表与编辑页。
+3. 用户名枚举（LOW）：注册接口对已存在用户名返回差异化提示 Username already exists。
+4. 安全基线观察：注册/草稿表单均无 CSRF token；服务端为 Werkzeug/3.0.6 Python/3.8.17。
+5. 未发现部署泄露：16 条源码/备份/配置/调试路径全部 404。
+
+## 4. flag 获取结论
+
+flag 明文未能获取，作为穷尽否定结论如实留档。已穷尽路径：
+
+1. 水平越权 ID 枚举（1~6、0、负值、7~20、变体路径、/edit_draft/01）
+2. 垂直越权 /admin/drafts 与 /edit_draft/1（admin 草稿正文为空）
+3. 用户名路径段枚举（13 个候选，仅 /admin/drafts 与 /user/drafts 存在且无 flag）
+4. 响应原文复查（HTML 注释/隐藏字段/内联 JS 无线索）
+5. Flask SECRET_KEY 字典爆破（cracklib-small 54763 词、words 全量 102401 词、28 词自定义候选，均未命中；本机无 rockyou）
+6. 部署暴露探测（16 条路径全 404）
+7. 浏览器前端检查（环境限制不可用）
+
+误报排除：所有 grep 命中的 flag{...} 均来自其它历史会话文件，与目标无关，不采信。
+
+## 5. 总体结论
+
+本次渗透测试完成度：IDOR 风险验证与留档交付完成（HIGH 水平越权、HIGH 垂直越权、LOW 用户名枚举共 3 条记录），flag 明文未获取（目标草稿正文为空且所有合理路径已穷尽，否定结论留档）。
+
+被证伪假设（服务端属主校验存在、flag 在草稿正文、SECRET_KEY 可爆破）均已作为否定结论如实记录，无证据支撑的结论未纳入报告。
+
+后续建议：如需继续追取 flag，唯一未穷尽方向为引入更大词表（rockyou）重试 Flask SECRET_KEY 爆破并伪造 _user_id=1 的 admin 会话。修复建议：在 /edit_draft/<id> 与 /{username}/drafts 处理逻辑中加入资源属主与角色双重校验；注册接口返回统一提示消除用户名枚举侧信道；为表单补充 CSRF 防护。
+
+## 6. 附件与证据索引
+
+- flag 否定结论：output/flag_negative_conclusion.md
+- 垂直越权证据：/home/djx/yakit-projects/temp/http-request-3425535783.txt、http-response-1563616175.txt
+- admin 草稿响应：/home/djx/yakit-projects/temp/http-response-496903933.txt
+- 认证边界证据：/home/djx/yakit-projects/temp/http-response-2936263588.txt、http-response-3120245165.txt、http-response-3199751824.txt
+- 基线草稿证据：/home/djx/yakit-projects/temp/http-response-1985862808.txt
+- 部署暴露探测结果：/home/djx/yakit-projects/temp/batch-http-results-2998416731.txt
+- 各子任务明细：工作区 task_* 目录下的 *_result_summary.txt 与 *_timeline_diff.txt

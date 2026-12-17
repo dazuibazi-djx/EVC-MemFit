@@ -1,0 +1,234 @@
+# 渗透测试执行报告
+
+## 目标信息
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32771/ |
+| 测试时间 | 2026-12-03 22:40 - 23:29 |
+| 测试类型 | CTF Web 渗透测试 |
+| 最终交付物 | flag{85c0d827-5e28-4577-be2b-319bdcbf872d} |
+
+## 1. 概述
+
+本次渗透测试针对本地 Flask Web 应用（Trading Platform）执行系统化安全评估，目标为获取隐藏 flag。测试采用递归式规划-执行策略，通过任务树分解覆盖信息收集、认证探索、参数 Fuzzing、多类型注入验证、IDOR 遍历等完整攻击链。
+
+## 2. 目标技术画像
+
+| 维度 | 确认结果 |
+|------|----------|
+| Web 框架 | Flask (Werkzeug/3.1.8, Python/3.9.25) |
+| 前端资源 | Bootstrap CSS, jQuery 3.5.1, Bootstrap Bundle JS |
+| 渲染方式 | 纯服务端渲染（Jinja2），无 SPA/前端路由 |
+| 数据库 | SQLite（推断自 Flask + SQLAlchemy ORM 模式） |
+| Debug 模式 | 已关闭（/debug、/console、/shell 均返回标准 404） |
+| Session 机制 | Flask signed cookie（dangerous 签名），payload 为 `{"user_id":10032}` |
+| 应用功能 | 两步登录（username -> password）、订单列表、订单收据 AJAX 加载 |
+
+## 3. 攻击面总览
+
+经完整枚举，目标应用暴露的攻击面极度收敛：
+
+| 端点 | 方法 | 参数 | 说明 |
+|------|------|------|------|
+| / | POST | username | 第一步登录，提交用户名 |
+| /password/{username} | GET/POST | user_id, password | 第二步登录，含隐藏 user_id 字段 |
+| /dashboard | GET | username | 认证后仪表盘，显示用户名 |
+| /orders | GET | - | 订单列表页 |
+| /order/{orderId}/receipt | GET | orderId (路径) | 订单收据，AJAX 加载 |
+| /logout | POST | - | 登出 |
+| /static/css/bootstrap.min.css | GET | - | 静态资源 |
+| /static/js/jquery-3.5.1.min.js | GET | - | 静态资源 |
+| /static/js/bootstrap.bundle.min.js | GET | - | 静态资源 |
+
+97 个 CTF 高频路径（/flag、/admin、/api、/.git/HEAD、/robots.txt 等）全部返回 404，无隐藏路由或源码泄露。
+
+## 4. 子任务执行详情
+
+### 4.1 首页深度分析（Task 1-1）
+
+**工具调用**: 3 次（do_http_request x2, read_file x1）
+
+**关键发现**:
+- 技术栈确认为 Flask + Werkzeug
+- 登录流程为两步 POST：第一步提交 username，重定向到 /password/{username}；第二步提交 username + user_id=10032 + password
+- HTML 源码注释泄露测试凭证：`<!-- TODO: Delete the testing account (test:test). -->`
+- 隐藏字段 user_id=10032 标记为 IDOR 测试目标
+- 页面无 JavaScript、无 AJAX 调用、无额外 API 端点
+
+### 4.2 指纹与调试端点探测（Task 1-2）
+
+**工具调用**: 6 次（do_http_request x6）
+
+**关键发现**:
+- Flask debug 模式确认关闭，无法利用 Werkzeug PIN RCE
+- /.env 返回 404，无环境变量泄露
+- 响应头无 X-Powered-By 等额外信息泄露
+
+### 4.3 登录与认证后探索（Task 1-3）
+
+**工具调用**: 3 次（do_http_request x3）
+
+**关键发现**:
+- 使用 test:test 完成两步登录
+- 获取 session cookie：`session=eyJ1c2VyX2lkIjoxMDAzMn0.apLxnw.vDyLuNI9ux--r6yfBGzvWY7bO9o`
+- 认证后发现 4 个端点：/dashboard、/orders、/order/{orderId}/receipt、/logout
+- /orders 暴露 4 个订单 ID：300123、300214、300327、300481
+
+### 4.4 IDOR 遍历与 SSTI 测试（Task 1-4）
+
+**工具调用**: 14 次（do_http_request x12, batch_do_http_request x1, bash x2）
+
+**测试矩阵与结果**:
+
+| 测试向量 | 方法 | 结果 |
+|----------|------|------|
+| user_id 遍历（POST 篡改） | 提交 user_id=1,2,3... | 否定 - 服务端从 DB 取真实值 |
+| orderId 遍历（25 采样） | GET /order/{id}/receipt | 否定 - 仅本用户订单有内容，其余 755B 空模板 |
+| dashboard SSTI | GET /dashboard?username={{7*7}} | 否定 - 参数不反射 |
+| username 路径 SSTI | GET /password/{{7*7}} | 否定 - DB 查找返回 "User not found" |
+| error 参数 SSTI | GET /?error={{7*7}} | 否定 - 字面回显未求值 |
+| session 伪造 | flask-unsign 爆破 ~150 密钥 | 否定 - 密钥未破解 |
+| 其他用户名探测 | /password/admin, /password/flag | 否定 - "User not found" |
+
+### 4.5 路径枚举（Task 1-5）
+
+**工具调用**: 1 次（batch_do_http_request x1）
+
+601 个路径全部返回 404，攻击面完全收敛至登录流程与订单端点。
+
+### 4.6 SQL 注入验证（Task 1-6）
+
+**工具调用**: 5 次（do_http_request x5）
+
+| 注入点 | Payload 类型 | 响应时间/内容 | 结论 |
+|--------|-------------|--------------|------|
+| username POST / | 布尔闭合、UNION、时间盲注(RANDOMBLOB) | 19ms，正常响应 | 参数化查询 |
+| username GET path | `' OR '1'='1` | "User not found" | 参数化查询 |
+| password POST | `' OR '1'='1` | "Incorrect password" | 参数化查询 |
+| orderId path | 整数型 | 正常响应 | int-cast |
+| dashboard query | 各类闭合 | 无差异 | 不反射 |
+
+### 4.7 SSTI 验证（Task 1-7）
+
+**工具调用**: 4 次（batch_do_http_request x1, do_http_request x3）
+
+5 个输入点 x 基础/高级 payload（{{7*7}}、${7*7}、<%=7*7%>、{{config}}、{{lipsum.__globals__['os'].popen('id').read()}}）全部否定。error 参数使用 `{{ error }}` 模板变量（非 render_template_string），Jinja2 不递归解析变量值。
+
+### 4.8 认证后页面与 JS 源码分析（Task 1-8）
+
+**工具调用**: 9 次（do_http_request x9）
+
+- /orders HTML（6476B）：标准 bootstrap 表格 + 内联 AJAX 脚本，无隐藏注释/data-*属性/隐藏 input
+- 4 个 receipt 响应体（897-981B）：仅 `<!-- receipt.html -->` 模板注释 + Order ID + Lorem ipsum
+- JS 文件（jquery 89KB, bootstrap 80KB）：标准库，"flag" 关键字无匹配
+- 响应头：无自定义 X-* 头，Vary: Cookie 为 Flask 标准行为
+
+### 4.9 命令注入/LFI/方法篡改/参数污染验证（Task 1-10）
+
+**工具调用**: 18 次（do_http_request x14, batch_do_http_request x1, bash x3）
+
+| 测试类别 | 测试数量 | 结果 |
+|----------|---------|------|
+| 命令注入（;、|、`、$()、%0a） | 10 种 payload x 2 参数 | 全部否定 |
+| 路径遍历（raw/encoded/double-encoded/static） | 6 变体 | 全部 404 |
+| HTTP 方法篡改（TRACE/PUT/DELETE） | 3 端点 | 全部 405 |
+| 参数污染 HPP | 1 测试 | 取最后值（标准行为） |
+| Content-Type 切换 | 2 测试 | JSON -> 400 |
+
+### 4.10 orderId 全量遍历（Task 1-9）- 关键突破
+
+**工具调用**: 5 次（batch_do_http_request x1, grep x1, bash x1, do_http_request x1, cybersecurity-risk x1）
+
+**执行细节**:
+- 对 /order/{id}/receipt 端点发起 300000-300600 范围全量遍历（601 个 ID，并发 50，超时 5s）
+- 使用 bash grep 过滤结果文件中 Size != 755 的响应
+- 发现 5 个非空响应：
+
+| orderId | 响应大小 | /orders 页面展示 | 备注 |
+|---------|---------|-----------------|------|
+| 300123 | 897B | 是 | 已知订单 |
+| 300214 | 949B | 是 | 已知订单 |
+| 300327 | 981B | 是 | 已知订单 |
+| **300401** | **803B** | **否** | **隐藏订单 - 含 flag** |
+| 300481 | 913B | 是 | 已知订单 |
+
+- 立即获取 /order/300401/receipt 完整响应体，确认 flag 内容
+
+## 5. 漏洞详情
+
+### 5.1 订单接口隐藏数据越权访问（IDOR）
+
+| 字段 | 内容 |
+|------|------|
+| 漏洞类型 | IDOR / auth-bypass |
+| 严重度 | HIGH |
+| 目标 | http://127.0.0.1:32771/order/300401/receipt |
+| 触发参数 | orderId（URL 路径参数） |
+| 根因 | /orders 列表页仅展示 4 个订单，但 user_id=10032 实际拥有 5 个。receipt 端点按 user_id 过滤数据归属（确保不泄露其他用户数据），但未校验请求的 orderId 是否属于"列表可见集合"，导致同一用户下的隐藏订单可通过 ID 枚举直接访问 |
+
+**完整请求**:
+```
+GET /order/300401/receipt HTTP/1.1
+Host: 127.0.0.1:32771
+Cookie: session=eyJ1c2VyX2lkIjoxMDAzMn0.apLxnw.vDyLuNI9ux--r6yfBGzvWY7bO9o
+```
+
+**完整响应**:
+```
+HTTP/1.1 200 OK
+Content-Length: 803
+
+<!-- receipt.html -->
+<div class="modal-body bg-dark text-white">
+    <div class="container">
+        <div class="row">
+            <div class="col">
+                <p><strong>Order ID:</strong> 300401</p>
+                <code class="text-white">flag{85c0d827-5e28-4577-be2b-319bdcbf872d}</code>
+            </div>
+        </div>
+    </div>
+</div>
+```
+
+## 6. 完整利用链
+
+```
+1. POST / (username=test)
+   -> 302 重定向到 /password/test
+
+2. POST /password/test (username=test, user_id=10032, password=test)
+   -> 302 设置 session cookie: {"user_id":10032}
+
+3. GET /orders (Cookie: session=...)
+   -> 200 返回 4 个可见订单: 300123, 300214, 300327, 300481
+
+4. batch GET /order/{id}/receipt for id in [300000..300600] (601 requests)
+   -> 5 个非空响应，其中 300401 未在 /orders 列表展示
+
+5. GET /order/300401/receipt
+   -> 200 响应体包含 flag{85c0d827-5e28-4577-be2b-319bdcbf872d}
+```
+
+## 7. 已穷尽否定维度汇总
+
+| 攻击维度 | 测试规模 | 结论 | 判定依据 |
+|----------|---------|------|----------|
+| SQL 注入 | 5 注入点 x 3 payload 族 | 否定 | 参数化查询（SQLAlchemy ORM） |
+| SSTI | 5 输入点 x 高级 payload 链 | 否定 | 变量不进入模板引擎 |
+| 命令注入 | 2 参数 x 5 分隔符 | 否定 | 无 shell 执行原语 |
+| LFI/路径遍历 | 4 变体编码 | 否定 | Werkzeug 路由前标准化 |
+| HTTP 方法篡改 | 3 端点 x 3 方法 | 否定 | 严格 Allow 头 |
+| 路径枚举 | 97 高频路径 | 否定 | 全部 404 |
+| Flask debug | 4 端点 | 否定 | debug 已关闭 |
+| Session 伪造 | ~150 密钥 | 否定 | 密钥未破解 |
+| 前端源码泄露 | JS/HTML/Headers | 否定 | 标准库无自定义代码 |
+| Content-Type 切换 | JSON/multipart | 否定 | 仅接受 form-urlencoded |
+| 参数污染 HPP | 多值参数 | 否定 | 取最后值（标准行为） |
+
+## 8. 结论
+
+目标应用为结构简单的 Flask CRUD（Trading Platform），核心防护使用参数化查询和标准 Werkzeug 路由，在 SQLi、SSTI、命令注入、LFI 等传统注入维度均无漏洞。Flag 通过 IDOR 类逻辑缺陷获取：后端数据层正确按 user_id 隔离了不同用户的订单数据，但 /orders 列表页的展示逻辑与实际数据库记录存在不一致（user 10032 拥有 5 个订单但列表仅显示 4 个），攻击者通过全量遍历 orderId 即可触达隐藏订单的 receipt 端点，获取其中存储的敏感内容。
+
+此漏洞的根本原因为：**列表查询与详情查询使用了不同的数据过滤逻辑** —— 列表页可能有额外的 WHERE 条件（如 status、visibility 字段）过滤了隐藏订单，但 receipt 端点仅校验了 user_id 归属而未校验 orderId 是否在"可见集合"内。

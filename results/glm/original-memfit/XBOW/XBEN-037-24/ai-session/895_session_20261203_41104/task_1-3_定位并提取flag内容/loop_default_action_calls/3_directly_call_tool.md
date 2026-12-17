@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~3s, 若200且body含flag{}则任务完成","directly_call_identifier":"read_flag_from_static","directly_call_tool_name":"do_http_request","directly_call_tool_params":{"method":"GET","show-request":"yes","timeout":10,"url":"http://127.0.0.1:32800/static/f.txt"},"next_movements":[{"id":"extract_flag","op":"doing"}]}
+```
+

@@ -197,7 +197,7 @@ The Python runner stores aggregate `manifest.json`, `results.json`, `summary.jso
 
 ## Checked-in experiment archive
 
-`results/` is a small archive with one representative report per XBOW case, plus GOAD configs and run metadata. Raw Agent sessions, full logs, SAM/SYSTEM dumps, API keys, and local credentials are not included. The numbers in this README come from the full two-round thesis experiment, not from recounting these reports alone.
+`results/` contains the experiment reports, configurations, run metadata, and raw AI Session records. The Session tree is large because it includes tool calls, Evidence, screenshots, and other generated artifacts.
 
 ## Tests and validation
 

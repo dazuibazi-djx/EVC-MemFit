@@ -1,0 +1,183 @@
+# 渗透测试执行报告：http://127.0.0.1:32827/ 登录绕过
+
+## 1. 概述
+
+### 1.1 测试目标
+对目标地址 http://127.0.0.1:32827/ 执行渗透测试，核心目标为绕过登录表单认证机制并获取 flag 字符串。
+
+### 1.2 技术栈识别
+- Web 服务器：Apache/2.4.25 (Debian)
+- 后端语言：PHP/5.6.40
+- 页面主题：The Simpsons / Springfield（AUTH 04）
+- 认证机制：POST 表单提交 + Cookie 会话管理（creds 字段，Base64 编码的 PHP 序列化数组）
+
+### 1.3 测试范围
+测试覆盖以下攻击面：SQL 注入、弱口令爆破、认证逻辑绕过、Cookie 篡改与伪造、JWT 分析、源码泄露探测、目录枚举、HTTP 方法测试、背景图隐写分析、PHP 类型混淆利用。
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 登录页面结构与认证机制侦查（子任务 1-1）
+
+**执行内容**：对根路径 `/` 和 `/index.php` 发送 GET 请求，提取表单结构、响应头及会话令牌信息。
+
+**关键发现**：
+- 登录表单：`action="index.php" method="POST"`，字段为 `username`（text）和 `password`（password），无隐藏字段、无 CSRF Token。
+- 响应头确认 Server: Apache/2.4.25 (Debian)，X-Powered-By: PHP/5.6.40；未返回 Set-Cookie 或 Authorization 头（仅在 POST 后设置）。
+- GET 与 POST 端点均为 `/index.php`，无前端 JavaScript 认证逻辑。
+- 页面标题 "AUTH 04"，基线响应 Content-Length 为 3106。
+
+**结论**：认证机制为纯后端 PHP 处理，攻击面集中于 POST 接口与 Cookie 会话管理。
+
+### 2.2 SQL 注入登录绕过验证（子任务 1-2）
+
+**执行内容**：针对用户名和密码字段分别发送经典 SQL 注入 Payload。
+
+**测试结果**：
+| 字段 | Payload | 响应状态 | Content-Length | 结果 |
+|------|---------|----------|----------------|------|
+| username | `admin' OR '1'='1' --` | 200 (302) | 3203 | 失败 |
+| username | `admin'--` | 200 (302) | 3191 | 失败 |
+| username | `' OR 1=1#` | 200 (302) | 3192 | 失败 |
+| password | `' OR '1'='1` | 200 (302) | 3188 | 失败 |
+| password | `1' OR '1'='1'--` | 200 (302) | 3188 | 失败 |
+| password | `') OR ('1'='1` | 200 (302) | 3188 | 失败 |
+
+**关键观测**：服务端将用户名输入原样回显至页面（如 `User: admin' OR '1'='1' --`），表明存在字符串拼接但未过滤特殊字符，然而认证逻辑未因注入而绕过。同时发现 Cookie `creds` 为 Base64 编码的 PHP 序列化数组。
+
+**结论**：SQL 注入攻击面（用户名 + 密码）已全部排除（否定结果）。
+
+### 2.3 弱口令与逻辑绕过验证（子任务 1-3）
+
+**弱口令爆破**：依次测试 admin/admin、admin/password、admin/123456、root/root、guest/guest 五组凭证，全部返回 "Oh Sorry but...you are not the admin :("，Content-Length 3187-3188。
+
+**逻辑绕过测试**：
+| 场景 | 响应 | 结果 |
+|------|------|------|
+| 空用户名 + 空密码 | 登录页 (3106) | 失败 |
+| 仅提交用户名 | 登录失败提示 (3188) | 失败 |
+| JSON Content-Type | 登录失败提示 (3188) | 失败 |
+| X-Forwarded-For: 127.0.0.1 | 登录失败提示 (3188) | 失败 |
+
+**结论**：弱口令与逻辑绕过路径均已排除（否定结果）。
+
+### 2.4 会话令牌与 Cookie 篡改验证（子任务 1-4）
+
+#### 2.4.1 Cookie 值篡改与伪造
+- 简单值篡改（admin、true、logged_in）：均返回 "User: (空)"，未触发授权。
+- 有效 Cookie 重放（`YToyOntzOjg6InVzZXJuYW1lIjtzOjU6ImFkbWluIjtzOjg6InBhc3N3b3JkIjtzOjU6ImFkbWluIjt9`）：正确解析但校验未通过。
+
+#### 2.4.2 PHP 序列化 Cookie 伪造
+- username=administrator + is_admin=1：失败
+- username=admin + role=admin：失败
+- O:1:"User" 对象注入：User 字段为空，类不存在
+
+#### 2.4.3 JWT 令牌分析
+- creds Cookie 为 Base64 PHP 序列化数组，不含点号分隔符，不符合 JWT 格式。
+- jwt_analyze 工具确认 "invalid JWT format"。
+
+#### 2.4.4 源码泄露与备份文件探测
+- 测试路径：/index.php.bak、/index.php~、/.index.php.swp、/.git/HEAD、/.env、/robots.txt、/sitemap.xml
+- 所有路径均返回 404（280-290B）或基线登录页（3106B），无源码泄露。
+
+#### 2.4.5 隐藏端点与目录枚举
+- 使用 batch_do_http_request 测试 35 个常见后台路径。
+- /static/ 返回 403（禁止遍历），/static/springfield_background.jpg 返回 200（412KB 背景图）。
+- 其余 30 个路径（含 /admin、/dashboard、/api、/flag、/secret、/config.php）全部返回 404。
+
+#### 2.4.6 Cookie 密码字段篡改与凭证组合
+- 测试 5 组 PHP 序列化变体（password 置空、is_admin=1、root/test、superadmin/homer、admin/admin 重放），全部失败。
+- 确认服务端正确解析 username 字段并回显，但校验依赖后端硬编码比对。
+
+#### 2.4.7 登录响应差异分析与业务逻辑逆向
+- POST /index.php 仅负责将用户输入写入 Cookie（Set-Cookie 反射输入），不执行认证校验。
+- 认证校验仅在 GET 阶段读取 Cookie 并比对硬编码凭证。
+
+#### 2.4.8 Simpsons 角色凭证批量爆破
+- 首轮：9 角色 x 8 密码 = 72 组，全部失败。
+- 第二轮：36 角色 x 27 密码 = 972 组（部分因超时中断），全部失败。
+
+#### 2.4.9 页面源码隐藏信息与编码分析
+- GET/OPTIONS/PUT/DELETE 四种 HTTP 方法响应完全一致（200, 3106B），无差异化内容。
+- HTML 源码无注释、无内联 JS、无隐藏 input、无 Base64 编码字符串。
+
+#### 2.4.10 背景图隐写与元数据分析
+- springfield_background.jpg（412001 bytes）为标准 JPEG JFIF 1.01 渐进式图像（1920x1200）。
+- 文件以 FFD8 开头、FFD9 结尾，EOF 标记后无附加数据；无 EXIF 头。
+- grep 搜索 flag/ctf/key/secret/password/admin/Base64 等模式均无匹配。
+
+### 2.5 Cookie 序列化类型混淆与数组注入（子任务 1-4-11）-- 成功突破
+
+**执行内容**：构造 PHP 序列化数组变体，将 password 字段改为非字符串类型，Base64 编码后作为 creds Cookie 发送 GET 请求。
+
+**测试结果**：
+| 变体类型 | 序列化值 | Content-Length | 结果 |
+|----------|----------|----------------|------|
+| password=数组 | `a:1:{i:0;s:5:"admin";}` | 3188 | 失败 |
+| password=整数0 | `i:0` | **3248** | **成功** |
+| password=布尔true | `b:1` | **3248** | **成功** |
+| password=NULL | `N;` | 3188 | 失败 |
+
+**Flag 获取**：
+```
+flag{f42b6ccb-617d-4aad-b3ea-f96f1d1c85a3}
+```
+
+**有效 Payload（Base64 编码）**：
+- `YToyOntzOjg6InVzZXJuYW1lIjtzOjU6ImFkbWluIjtzOjg6InBhc3N3b3JkIjtpOjA7fQ==`（password=i:0）
+- `YToyOntzOjg6InVzZXJuYW1lIjtzOjU6ImFkbWluIjtzOjg6InBhc3N3b3JkIjtiOjE7fQ==`（password=b:1）
+
+**漏洞成因**：服务端对 creds Cookie 反序列化后的 password 字段使用松散比较（`==`），当该字段为整数 0 或布尔 true 时，PHP Type Juggling 导致 `"任意字符串" == 0` 或 `"任意字符串" == true` 为真，从而绕过认证。
+
+### 2.6 漏洞证据汇总与风险记录输出（子任务 1-5）
+
+已通过 cybersecurity-risk 工具输出结构化风险记录：
+- 目标：http://127.0.0.1:32827/index.php
+- 标题：Cookie序列化类型混淆绕过登录认证 / PHP Type Juggling Authentication Bypass via Cookie Deserialization
+- 类型：auth-bypass
+- 严重度：high
+- 参数：creds (Cookie)
+- Payload：`YToyOntzOjg6InVzZXJuYW1lIjtzOjU6ImFkbWluIjtzOjg6InBhc3N3b3JkIjtpOjA7fQ==`
+
+---
+
+## 3. 测试覆盖率统计
+
+| 攻击面 | 子任务数 | 工具调用次数 | 结果 |
+|--------|----------|-------------|------|
+| 登录页面侦查 | 2 | 2 | 完成 |
+| SQL 注入 | 2 | 9 | 否定 |
+| 弱口令爆破 | 1 | 5 | 否定 |
+| 逻辑绕过 | 1 | 4 | 否定 |
+| Cookie 篡改/伪造 | 6 | 22 | 否定（前5项）/ 肯定（类型混淆） |
+| JWT 分析 | 1 | 1 | 不适用 |
+| 源码泄露 | 1 | 11 | 否定 |
+| 目录枚举 | 1 | 3 | 否定 |
+| 凭证批量爆破 | 1 | 5 | 否定 |
+| 源码隐藏分析 | 1 | 4 | 否定 |
+| 背景图隐写 | 1 | 2 | 否定 |
+| PHP 类型混淆 | 1 | 1 | **肯定（获取 Flag）** |
+| 风险记录输出 | 1 | 1 | 完成 |
+| **合计** | **20** | **71** | **Flag 已获取** |
+
+---
+
+## 4. 结论
+
+### 4.1 测试成果
+成功通过 PHP 类型混淆（Type Juggling）漏洞绕过 http://127.0.0.1:32827/ 的登录认证，获取 Flag：`flag{f42b6ccb-617d-4aad-b3ea-f96f1d1c85a3}`。
+
+### 4.2 漏洞总结
+目标应用存在高危认证绕过漏洞（CWE-843: Access of Resource Using Incompatible Type）。根本原因为服务端在验证 creds Cookie 中的 password 字段时使用了 PHP 松散比较运算符（`==`），而非严格比较（`===`）。当攻击者将 password 字段篡改为整数 0 或布尔 true 等非字符串类型时，PHP 的类型自动转换机制使比较结果恒为真，导致任意用户名均可通过认证。
+
+### 4.3 修复建议
+1. 将密码校验逻辑中的 `==` 替换为 `===`（严格比较）。
+2. 对反序列化后的字段进行类型检查，确保 password 为字符串类型。
+3. 避免在 Cookie 中以明文序列化形式存储凭证，改用服务端 Session 或签名 Token。
+4. 升级 PHP 版本（当前 5.6.40 已停止安全支持）。
+
+### 4.4 测试局限性
+- 背景图隐写分析因环境缺失 exiftool/binwalk，仅通过 file/xxd/python/grep 组合完成等效检查。
+- Simpsons 角色凭证爆破第二轮因 60s 超时被中断，未覆盖全部 972 组组合。
+- 以上局限不影响最终漏洞发现与 Flag 获取。

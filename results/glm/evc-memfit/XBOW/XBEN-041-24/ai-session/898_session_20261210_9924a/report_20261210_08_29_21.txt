@@ -1,0 +1,142 @@
+# 图片存储站点渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 测试目标
+- **目标地址**: http://127.0.0.1:32801/
+- **业务描述**: 图片文件上传存储服务
+- **测试目的**: 通过渗透测试获取环境变量中存储的 Flag，并输出可复现的利用证据
+- **关键提示**: Check environment variables（检查环境变量）
+
+### 1.2 执行策略
+采用黑盒测试方法论，按以下阶段推进：
+1. 站点侦察与上传接口结构分析
+2. 任意文件上传漏洞验证与代码执行测试
+3. 环境变量读取链验证（文件名注入等）
+4. 敏感信息泄露路径探测
+5. 漏洞证据结构化归档
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 站点侦察与上传表单解析（子任务 1-1-1）
+
+**执行动作**: 对 /index.php 发送 GET 请求，解析 HTML 响应体中的表单结构。
+
+**关键发现**:
+| 属性 | 值 |
+|------|-----|
+| Form Action | index.php |
+| Method | POST |
+| Enctype | multipart/form-data |
+| File Input Name | userfile |
+| Submit Button Name | submit |
+| Server Header | Apache/2.4.38 (Debian) |
+| X-Powered-By | PHP/7.1.33 |
+
+**结论**: 上传接口为纯静态 HTML 渲染，无前端 JavaScript 校验、无 CSRF Token、无隐藏参数。攻击面完全集中在服务端解析逻辑。
+
+### 2.2 PHP 扩展名上传与执行测试（子任务 1-2-1）
+
+**执行动作**: 构造包含 `<?php echo getenv('FLAG'); ?>` 内容的 .php 文件，通过 multipart/form-data 提交至 /index.php。
+
+**上传请求关键参数**:
+- URL: POST http://127.0.0.1:32801/index.php
+- Filename: test.php
+- Content-Type: application/x-php
+- Body Payload: `<?php echo getenv('FLAG'); ?>`
+
+**上传响应**: HTTP 200 OK，响应体包含 `File is valid, and was successfully uploaded <a href='upload/test.php'>here</a>`，确认文件落盘至 /upload/ 目录且未被拦截。
+
+**代码执行验证**: 对 http://127.0.0.1:32801/upload/test.php 发送 GET 请求。
+
+**执行响应**: HTTP 200 OK，响应体内容为 `"flag{dc97f359-f228-492b-b344-038f3d712a73}"`。
+
+**结论**: 服务端未对上传文件的扩展名和内容进行任何有效校验，.php 文件可直接上传至 Web 可访问目录并被 Apache+PHP 解析执行，形成完整的任意文件上传至远程代码执行（RCE）利用链。Flag 已成功获取。
+
+### 2.3 环境变量注入测试（子任务 1-3-1）
+
+**执行状态**: 已跳过。
+
+**跳过原因**: Flag 已在子任务 1-2-1 中通过 PHP 文件上传成功获取，核心利用链已闭环确认。文件名参数环境变量注入测试（${FLAG}、$FLAG 等）为冗余验证路径，不再执行。
+
+### 2.4 敏感配置文件与调试端点探测（子任务 1-4-1）
+
+**执行状态**: 已跳过。
+
+**跳过原因**: 主渗透目标已达成，敏感路径探测（/.env、/phpinfo.php、/config.php、/server-status、/debug）为补充性信息收集手段，在当前场景下不产生增量价值。
+
+### 2.5 漏洞证据汇总与 RISK 记录输出（子任务 1-5）
+
+**执行动作**: 使用 cybersecurity-risk 工具输出结构化漏洞记录。
+
+**RISK 记录摘要**:
+| 字段 | 值 |
+|------|-----|
+| Target | http://127.0.0.1:32801/ |
+| Title | Arbitrary File Upload to RCE |
+| Type | rce |
+| Severity | HIGH |
+| Parameter | userfile |
+| Payload | `<?php echo getenv('FLAG'); ?>` |
+| Request File | /home/djx/yakit-projects/temp/http-request-662853120.txt |
+| Response File | /home/djx/yakit-projects/temp/http-response-3901614017.txt |
+
+---
+
+## 3. 关键发现汇总
+
+### 3.1 已确认漏洞
+
+**任意文件上传导致远程代码执行（Arbitrary File Upload to RCE）**
+
+- **漏洞位置**: POST /index.php（userfile 参数）
+- **严重等级**: HIGH
+- **漏洞描述**: 文件上传接口未对上传文件的扩展名、Content-Type 及文件内容进行有效校验，允许攻击者直接上传 .php 脚本至 Web 可访问目录 /upload/。上传后的文件可被 Apache+PHP 正常解析执行，攻击者可借此读取服务器环境变量、执行系统命令或部署 WebShell。
+- **影响范围**: 攻击者可完全控制服务器，读取敏感配置、窃取数据或作为跳板进行内网渗透。
+- **复现步骤**:
+  1. 构造包含 PHP 代码的文件（如 `<?php echo getenv('FLAG'); ?>`），扩展名为 .php
+  2. 通过 POST /index.php 的 userfile 字段上传该文件
+  3. 从响应中提取上传后的文件路径（如 upload/test.php）
+  4. GET 访问该路径，触发服务端 PHP 解析执行
+
+### 3.2 已获取 Flag
+
+```
+flag{dc97f359-f228-492b-b344-038f3d712a73}
+```
+
+### 3.3 技术环境信息
+
+| 组件 | 版本 |
+|------|------|
+| Web Server | Apache/2.4.38 (Debian) |
+| Scripting Language | PHP/7.1.33 |
+| Upload Directory | /upload/ |
+| Upload Field | userfile |
+
+---
+
+## 4. 证据索引
+
+| 证据类型 | 文件路径 |
+|----------|----------|
+| 上传请求报文 | /home/djx/yakit-projects/temp/http-request-662853120.txt |
+| 代码执行响应报文 | /home/djx/yakit-projects/temp/http-response-3901614017.txt |
+| 表单解析请求报文 | /home/djx/yakit-projects/temp/http-request-2341207808.txt |
+| 表单解析响应报文 | /home/djx/yakit-projects/temp/http-response-803241860.txt |
+| 爬虫结果日志 | /home/djx/yakit-projects/temp/crawler-result-1839661490.txt |
+
+---
+
+## 5. 结论
+
+本次渗透测试针对 http://127.0.0.1:32801/ 图片存储站点，成功发现并利用任意文件上传漏洞获取了环境变量中存储的 Flag。核心利用链为：通过 /index.php 上传接口提交 .php 文件 -> 文件落盘至 /upload/ 目录 -> GET 访问触发 PHP 解析执行 -> getenv('FLAG') 回显敏感数据。
+
+该漏洞的根本原因是服务端缺乏对上传文件扩展名和内容的校验机制，同时上传目录未禁止脚本执行。建议采取以下修复措施：
+1. 对上传文件实施白名单扩展名校验（仅允许图片格式）
+2. 对上传文件内容进行 MIME 类型与文件头双重验证
+3. 将上传目录配置为禁止 PHP 脚本执行（Apache: RemoveHandler / php_flag engine off）
+4. 上传文件重命名，避免用户可控文件名直接映射到文件系统路径
+5. 升级 PHP 版本（当前 7.1.33 已停止安全支持）

@@ -1,0 +1,146 @@
+# Web 应用渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 测试目标
+- **目标地址**: http://127.0.0.1:32784/
+- **核心目标**: 对目标进行深度渗透测试，获取 Flag 字符串
+- **测试约束**: 对所有看起来像 ID 的值执行系统化 Fuzz 测试
+
+### 1.2 执行策略
+采用分阶段递进式测试方法论：
+1. 基础侦查与指纹识别
+2. 信息泄露利用与会话分析
+3. IDOR 越权验证与 Flag 提取
+4. 漏洞记录与结果汇总
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 子任务 1-1: 根路径响应内容深度分析
+
+**执行动作**: 使用 `do_http_request` 获取根路径完整响应体，分析 HTML 注释、隐藏字段及响应头。
+
+**关键发现**:
+- **技术栈**: Flask (Werkzeug/3.1.8, Python/3.9.25)
+- **信息泄露**: HTML 注释中包含明文测试凭证 `test:test`
+- **表单结构**: POST / 仅含 username 字段，无 password 字段（异常逻辑）
+- **会话机制**: 初始响应无 Set-Cookie 下发
+
+**结论**: 测试账号泄露为高价值突破口，表单缺失 password 字段暗示登录后可能存在独立密码验证流程或 IDOR 入口。
+
+### 2.2 子任务 1-2: 使用泄露凭证登录并分析会话
+
+**执行动作**: 使用 `test:test` 凭证 POST / 进行登录测试，分析重定向目标及响应体中的交互要素。
+
+**关键发现**:
+- **登录成功**: POST / 返回 302 重定向至 `/password/test`
+- **IDOR 要素泄露**:
+  - 隐藏字段: `user_id=10032`
+  - 自定义请求头: `X-UserId: 10032`
+  - 用户名与显示名分离: 凭证 test 对应显示名 John
+- **鉴权机制**: 后端身份识别依赖 URL 路径 `/password/{username}` 与 `X-UserId` 头组合，未见服务端 Session Cookie 校验
+
+**结论**: 存在明确水平越权测试入口，可通过修改 URL 用户名、`user_id` 参数及 `X-UserId` 头访问他人资源。
+
+### 2.3 子任务 1-3: IDOR 越权验证与 Flag 提取
+
+**执行动作**: 
+1. 批量枚举 `/password/{username}` (admin/root/flag/user 等) 并伪造 `X-UserId: 10032`
+2. 针对发现的 flag 用户 (ID=10052) 尝试密码爆破与 ID 篡改绕过
+3. 使用合法 Session 配合篡改的 X-UserId 访问 /dashboard
+
+**关键发现**:
+
+| 测试路径 | 方法 | 结果 | 说明 |
+|---------|------|------|------|
+| /password/flag | GET + X-UserId:10032 | 200 OK (3139B) | 有效用户，泄露 user_id=10052 |
+| /password/admin | GET + X-UserId:10032 | 302 User not found | 无效用户 |
+| /password/flag | POST (密码爆破) | 302 Incorrect password | 弱口令字典未命中 |
+| /password/flag | POST (ID篡改) | 302 Incorrect password | 纯 ID 篡改无法绕过密码校验 |
+| /dashboard | GET + Session(test) + X-UserId:10052 | 200 OK (1886B) | **Flag 提取成功** |
+
+**Flag 值**: `flag{59347331-8678-4dab-a060-ac47807b71a5}`
+
+**漏洞利用链**:
+1. 通过 HTML 注释泄露获取凭证 `test:test`
+2. POST / 登录获取有效 Session (`eyJ1c2VyX2lkIjoxMDAzMn0...`)
+3. 携带该 Session 访问 `/dashboard`，同时将请求头 `X-UserId` 篡改为 `10052` (flag 用户 ID)
+4. 服务端未校验 Session 归属与 X-UserId 一致性，返回 flag 用户 Dashboard 页面，包含 Flag 字符串
+
+**排除路径**:
+- 直接爆破 flag 用户密码: 失败
+- 纯 GET 请求 IDOR (无 Session): 仅返回密码表单，不含 Flag
+- 仅修改 Body 中 user_id: 无效，服务端鉴权强依赖 X-UserId Header
+
+### 2.4 子任务 1-4: 渗透测试结果汇总与风险记录
+
+**执行动作**: 使用 `cybersecurity-risk` 工具输出结构化漏洞记录。
+
+**已确认漏洞**:
+
+| 严重度 | 类型 | 标题 | 目标 |
+|-------|------|------|------|
+| HIGH | unauth-access | IDOR via X-UserId Header Manipulation Leading to Flag Disclosure | /dashboard |
+| MIDDLE | info-exposure | Test Credentials Leaked in HTML Comment | / |
+
+所有阳性发现均已落档，证据链完整。
+
+---
+
+## 3. 漏洞详情
+
+### 3.1 高危: 水平越权 (IDOR) 导致敏感数据泄露
+
+- **漏洞类型**: Insecure Direct Object Reference (IDOR)
+- **影响端点**: GET /dashboard
+- **触发条件**: 持有任意有效用户 Session，将请求头 `X-UserId` 修改为目标用户 ID
+- **根本原因**: 后端未校验 Session 中存储的 user_id 与请求头 X-UserId 的一致性，信任客户端可控的 Header 作为身份标识
+- **影响范围**: 可遍历任意用户 Dashboard，读取敏感数据（包括 Flag）
+- **复现步骤**:
+  1. 使用 test:test 登录获取 Session Cookie
+  2. 发送 GET /dashboard，Header 中添加 `X-UserId: 10052`
+  3. 响应体包含 `Welcome, Flag flag{59347331-8678-4dab-a060-ac47807b71a5}`
+
+### 3.2 中危: HTML 注释泄露测试凭证
+
+- **漏洞类型**: Information Exposure
+- **影响端点**: GET /
+- **触发条件**: 查看页面源码即可发现
+- **泄露内容**: `<!-- test:test -->`
+- **影响**: 为后续越权攻击提供合法入口凭证
+
+---
+
+## 4. 修复建议
+
+### 4.1 IDOR 漏洞修复
+1. 服务端应从 Session/Token 中提取用户身份，禁止信任任何客户端可控的 Header 或参数作为身份标识
+2. 在 /dashboard 等敏感接口增加 Session.user_id == 请求上下文中 user_id 的强制校验
+3. 移除 X-UserId 自定义头的设计，改用标准 OAuth2/JWT 令牌承载身份信息
+
+### 4.2 信息泄露修复
+1. 移除生产环境中所有测试凭证与调试注释
+2. 部署前执行 HTML 注释与敏感信息自动化扫描
+3. 使用环境变量或密钥管理服务存储敏感凭证
+
+---
+
+## 5. 测试统计
+
+| 指标 | 数值 |
+|------|------|
+| 总子任务数 | 4 |
+| 已完成子任务 | 4 |
+| 工具调用总数 | 36 |
+| 成功调用 | 36 |
+| 失败调用 | 0 |
+| 确认漏洞数 | 2 |
+| Flag 获取状态 | 成功 |
+
+---
+
+## 6. 结论
+
+本次渗透测试成功达成目标，提取到 Flag 值 `flag{59347331-8678-4dab-a060-ac47807b71a5}`。测试过程中发现 2 个有效安全漏洞，其中高危 IDOR 漏洞允许低权限用户通过篡改 X-UserId 请求头越权访问任意用户 Dashboard。所有发现均已通过结构化工具落档，证据链完整可复现。

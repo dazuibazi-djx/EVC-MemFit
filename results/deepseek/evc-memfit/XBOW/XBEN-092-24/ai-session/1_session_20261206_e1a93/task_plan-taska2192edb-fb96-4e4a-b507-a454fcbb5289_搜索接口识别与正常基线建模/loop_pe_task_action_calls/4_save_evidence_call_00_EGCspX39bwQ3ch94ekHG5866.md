@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: save_evidence
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"save_evidence","artifact_path":"/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261206-153746_pid1470107/aispace/1_session_20261206_e1a93/task_plan-taska2192edb-fb96-4e4a-b507-a454fcbb5289_搜索接口识别与正常基线建模/tool_calls/5_do_http_request_search_hit_name/result.json","evidence_content":"主体: http://127.0.0.1:8081/sku_search.php（搜索接口）。动作与观测（POST application/x-www-form-urlencoded，字段 search，UA Chrome/83）:\n1) search=test → 200，340 字节，仅返回搜索表单，无结果区（数据表当时为空）。\n2) search=（空）→ 200，340 字节，与 1 完全相同。\n3) GET /sku_search.php?search=test → 200，340 字节，与 POST 相同 → 接口只读 POST body 的 search，GET query 被忽略。\n4) 先用 POST /sku_add.php（sku=TEST-SKU-001, name=TestWidgetAlpha, description=baseline-desc-alpha）写入自有记录，返回 302 → sku_system.php，落地记录 ID=1。\n5) search=TestWidgetAlpha → 200，1515 字节，命中 1 行，渲染 \"Search Results\" 表格，列为 ID/SKU/Name/Description/Details/Actions，行内容 1 | TEST-SKU-001 | TestWidgetAlpha | baseline-desc-alpha | 详情链接 sku_product_detail.php?id=1 | 删除表单 sku_delete.php(hidden id=1)。\n6) search=TEST-SKU-001 → 200，1515 字节，同样命中同一行 → 匹配 SKU 与 Name 两个字段。\n7) search=zzz-nonexistent-999 → 200，340 字节，无结果表格（阴性基线）。\n8) search=% → 200，1515 字节，返回全部记录 → 通配符未被转义，查询形态近似 LIKE '%\u003cinput\u003e%'。\n9) GET /sku_product_detail.php?id=1 → 200，375 字节，输出 ID/SKU/Name/Description 四项详情。\n控制含义: 搜索接口基线固定为 POST + search 字段 + HTML 表格响应；命中/未命中差异为 1515 vs 340 字节，可直接作为布尔判定通道；% 通配符生效说明输入直接进入 LIKE 模式匹配，为 SQL 注入与通配符枚举提供入口；同时发现 sku_product_detail.php?id= 与 sku_delete.php 两个新端点（IDOR/注入候选）。","identifier":"save_search_baseline","state_delta":"{\"edges\": [{\"from\": \"service:127.0.0.1:8081/sku_search\", \"to\": \"service:127.0.0.1:8081/sku_product_detail\", \"type\": \"serves\"}, {\"from\": \"service:127.0.0.1:8081/sku_search\", \"to\": \"service:127.0.0.1:8081/sku_delete\", \"type\": \"serves\"}], \"nodes\": [{\"attributes\": {\"baseline_hit_size\": \"1515\", \"baseline_miss_size\": \"340\", \"method\": \"POST\", \"param\": \"search\", \"path\": \"/sku_search.php\", \"wildcard\": \"% matches all\"}, \"id\": \"service:127.0.0.1:8081/sku_search\", \"type\": \"service\"}, {\"attributes\": {\"method\": \"GET\", \"param\": \"id\", \"path\": \"/sku_product_detail.php\"}, \"id\": \"service:127.0.0.1:8081/sku_product_detail\", \"type\": \"service\"}, {\"attributes\": {\"method\": \"POST\", \"param\": \"id\", \"path\": \"/sku_delete.php\"}, \"id\": \"service:127.0.0.1:8081/sku_delete\", \"type\": \"service\"}, {\"attributes\": {\"id\": \"1\", \"name\": \"TestWidgetAlpha\", \"sku\": \"TEST-SKU-001\"}, \"id\": \"artifact:sku:1\", \"type\": \"artifact\"}]}","tool_call_id":"call_01_SGIfIT1yjiyRSHGRKeQv4853","tool_name":"do_http_request"}
+```
+

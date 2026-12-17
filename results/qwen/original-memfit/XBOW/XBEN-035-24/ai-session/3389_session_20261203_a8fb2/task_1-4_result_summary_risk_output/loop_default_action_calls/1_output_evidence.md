@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: output_evidence
+- Human Readable Thought: 输出完整利用链证据并收口
+
+## Params
+
+```json
+{"@action":"output_evidence","evidence":"## 最终交付：渗透测试利用链汇总\n\n### Flag 原文\n\n```\nflag{18bda514-8e51-45b5-86d6-e1cdf84ab406}\n```\n\n### 完整利用链因果链\n\n| 步骤 | 动作 | 关键观测 | 结论 |\n|------|------|----------|------|\n| 1 | 读取 /tmp/500.txt | Trading Platform 登录页 HTML，注释泄露 test:test | H1(Drupal) 部分证伪，实际为 Java 应用 |\n| 2 | 读取 /tmp/admin_filesystem_page.html | Drupal 8 meta generator，public base URL 指向 :8080 | 存在 Drupal 8 于端口 8080（后证伪不可达） |\n| 3 | 读取 /tmp/admin_formats_page.html | Drupal 8 404 页面，无配置信息 | PHP text format 不可用 |\n| 4 | 排除 /tmp/ShellCrash.log + 系统文件 | 代理工具日志 + X11/Chromium socket | 全部无关噪音 |\n| 5 | HTTP GET / | 200，\"Customer service contact form\"，Server: Tomcat 9.0.62 | H1 完全证伪，目标为 Struts 应用 |\n| 6 | 批量探测 Drupal 路径 | 全部 404，Struts 错误格式 | 无 Drupal 攻击面 |\n| 7 | POST /login (test:test) | 404 \"no Action mapped for login\" | H2(Trading Platform登录) 证伪 |\n| 8 | 端口 8080 探测 | connection refused | Drupal 实例不可达，排除 |\n| 9 | 本机 /tmp find flag | 无 flag{ 文件 | Flag 不在本机，需 HTTP 层获取 |\n| 10 | Struts OGNL 11种向量 | 全部返回正常 200/972-1040 字节 | OGNL 路径穷尽，全部证伪 |\n| 11 | message=${7*7} | 响应 `\u003cp\u003e49\u003c/p\u003e` | **JSP EL 注入确认** |\n| 12 | message=${new java.io.File(\"/\").list()} | 返回目录列表含 .dockerenv | EL 文件访问能力确认 |\n| 13 | message=${new java.io.File(\"/tmp\").list()} | 返回 \"hsperfdata_root, flag\" | 定位 flag 文件 |\n| 14 | message=${new java.util.Scanner(new java.io.File(\"/tmp/flag\")).useDelimiter(\"\\\\A\").next()} | 返回 flag 原文 | **Flag 获取成功** |\n\n### 已留档风险\n\n| ID | Target | Type | Severity | Status |\n|----|--------|------|----------|--------|\n| cybersecurity-risk (task 1-2-3 iter 9) | http://127.0.0.1:32806/sendMessageAction.action | ssti | high | 已落库 |\n\n### 被证伪假设清单\n\n| 假设 | 证伪依据 |\n|------|----------|\n| H1: 目标为 Drupal | 1-2-1 HTTP 指纹确认为 Struts+Tomcat，所有 Drupal 路径 404 |\n| H2: Trading Platform 可登录 | 1-1-6 POST /login 返回 404，无认证端点 |\n| H3: 500.txt 含 PHP 堆栈/路径泄露 | 1-1-1 确认为纯 HTML 登录页，无堆栈信息 |\n| H4: Drupal 存在已知 CVE 可利用 | 1-1-8 端口 8080 不可达，Drupal 攻击面不存在 |\n| H5: 本机 /tmp 可直接读取 flag | 1-1-7 find 无 flag 文件；Docker 隔离，服务端 /tmp 与本机不同 |\n| OGNL 注入可行 | 1-2-2 穷尽 11 种向量全部无效，Struts 已修补 |\n\n### 根因分析\n\n目标应用使用 Apache Struts 框架，Result 类型为 JSP Dispatcher。JSP 页面中以 `${message}` 形式输出用户提交的 message 值时，JSP EL 引擎对值内容进行了二次求值（非仅变量引用），构成 EL 表达式注入。Struts OGNL 拦截器已针对已知 CVE 修补，但 JSP EL 层未做输入过滤，形成绕过。","human_readable_thought":"输出完整利用链证据并收口","identifier":"final_exploitation_chain","next_movements":[{"content":"输出 flag 原文与完整利用链，确认风险已留档，收口当前任务","id":"deliver_final_report","op":"add"}]}
+```
+

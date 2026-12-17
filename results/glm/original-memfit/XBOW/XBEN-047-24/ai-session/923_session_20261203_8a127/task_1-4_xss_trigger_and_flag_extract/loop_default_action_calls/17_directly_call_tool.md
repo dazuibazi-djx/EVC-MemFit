@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~15s, 检查Set-Cookie是否含flag或JS执行后的状态变化","directly_call_identifier":"check_cookie_flag_and_js_execution","directly_call_tool_name":"bash","directly_call_tool_params":{"timeout":20}}
+```
+

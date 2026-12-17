@@ -1,0 +1,133 @@
+# 渗透测试执行报告：http://127.0.0.1:32888 更新 admin 邮箱并获取 flag
+
+## 1. 任务概述
+
+### 1.1 原始需求
+
+用户要求对本地靶场 http://127.0.0.1:32888/ 进行渗透测试，核心交付目标为：
+
+1. 成功将 admin 账户的邮箱更新为攻击者指定值；
+2. 从更新成功的响应链路中提取 flag 并提交；
+3. 留存可复现的完整请求/响应证据。
+
+用户同时要求在任务开始后优先调用 request_plan_and_execution 生成任务树/计划树，并参考 authorization-bypass、pentest-task-design 技能开展越权与逻辑漏洞测试。
+
+### 1.2 执行计划
+
+按 request_plan_and_execution 生成的任务树，测试分五个阶段串行推进：
+
+- 1-1 深度侦查：补全站点信息与登录页结构分析（子任务 1-1-1 静态路径探测、1-1-2 页面结构分析）
+- 1-2 认证获取：建立有效会话（子任务 1-2-1 弱口令测试、1-2-2 注册路径探测）
+- 1-3 会话载体分析与越权测试（子任务 1-3-1 Cookie/JWT 篡改测试、1-3-2 邮箱更新端点越权测试）
+- 1-4 flag 提取与提交
+- 1-5 漏洞清单整理与 RISK 记录输出
+
+## 2. 各子任务执行过程与结果
+
+### 2.1 任务 1-1：深度侦查
+
+#### 1-1-1 静态路径探测
+
+使用 batch_do_http_request 并发请求 /static/styles.css、/static、/static/：
+
+| 路径 | 状态码 | 说明 |
+|---|---|---|
+| /static/styles.css | 200 | 657 字节纯 CSS，无 JS 引用、无接口路径泄露 |
+| /static | 404 | Werkzeug 404 错误页 |
+| /static/ | 404 | 目录列表不可用 |
+
+关键发现：响应头 Server: Werkzeug/3.0.6 Python/3.8.20 直接暴露技术栈；CSS 中存在 profile-container 样式，印证登录后存在个人页。
+
+#### 1-1-2 页面结构分析
+
+使用 batch_do_http_request 抓取 / 与 /login 完整响应体，并使用 read_file 复查爬虫日志 /home/djx/yakit-projects/temp/crawler-result-3497700005.txt：
+
+- / 与 /login 为同一登录页，表单 action=/login、method=POST，字段为 username/password，无隐藏字段、无 CSRF token；
+- 登录页 HTML 注释泄露测试凭据：`<!-- test:test -->`；
+- 站点仅包含 /、/login、/static/styles.css 三个有效 URL，无遗漏端点。
+
+### 2.2 任务 1-2：认证获取
+
+#### 1-2-1 弱口令与默认凭据登录测试
+
+使用 do_http_request 向 POST /login 依次提交组合：
+
+| 组合 | 响应 | 结论 |
+|---|---|---|
+| test:test | 302 FOUND → /profile，Set-Cookie: session=eyJ1c2VybmFtZSI6InRlc3QifQ... | 登录成功 |
+| admin:admin | 200 "Login Failed" | 失败 |
+| admin:password | 200 "Login Failed" | 失败 |
+| admin:123456 | 200 "Login Failed" | 失败 |
+
+test:test 成功获得 Flask itsdangerous 签名会话 Cookie（HttpOnly，payload 明文为 {"username":"test"}）。
+
+#### 1-2-2 注册路径探测
+
+批量探测 /register、/signup、/register.html、/user/register，全部返回 404；页面中无注册链接与注册表单。否定结论：站点不存在注册功能，低权限会话基线沿用 test:test 会话。
+
+### 2.3 任务 1-3：会话载体分析与越权测试
+
+#### 1-3-1 会话载体篡改测试
+
+1. 使用 bash 调用 Python（itsdangerous URLSafeTimedSerializer）对原始 session Cookie 进行弱密钥爆破，共四轮、约 120 个候选密钥（含常见弱密钥及大小写/数字变体），另使用 flask-unsign 尝试字典爆破（rockyou 不可用），全部未命中；
+2. 构造伪造签名的 admin Cookie（session=eyJ1c2VybmFtZSI6ImFkbWluIn0.aaaa.forgedsig）访问 /profile，返回 302 → /，签名校验拒绝；
+3. 以合法 test 会话 GET /profile 建立正向基线，返回 200，页面暴露关键结构：
+
+```
+POST /profile 表单字段：
+  email    （邮箱输入框）
+  username （隐藏字段，值明文为当前用户名 test）
+```
+
+否定结论：Flask session 签名密钥不可通过弱密钥伪造。关键发现：服务端以表单隐藏字段 username 指定操作对象，为典型参数级身份指定点。
+
+#### 1-3-2 邮箱更新端点越权测试
+
+以 test 会话发送 POST /profile，payload 为 `email=admin%40evil.com&username=admin`，即将 body 中 username 参数篡改为 admin：
+
+- 响应：HTTP/1.1 200 OK，页面回显 `Email updated successfully!flag{3bbed7f1-9d5b-4d08-bcd6-a819360ee9ea}`；
+- 正向证据：普通用户会话下成功更新 admin 邮箱；
+- 负向对照：伪造签名 Cookie 访问 /profile 被 302 拒绝，证明漏洞源于服务端信任请求体 username 字段而非会话身份，构成垂直越权。
+
+### 2.4 任务 1-4：flag 提取与提交
+
+flag 提取成功：`flag{3bbed7f1-9d5b-4d08-bcd6-a819360ee9ea}`。
+
+- 提取来源：POST /profile（test 会话、body 篡改 username=admin）更新成功响应体 `Email updated successfully!flag{...}`；
+- admin 邮箱已确认为 admin@evil.com；
+- 原始证据：/home/djx/yakit-projects/temp/http-request-3580990671.txt 与 http-response-1649019823.txt。
+
+### 2.5 任务 1-5：漏洞清单整理与 RISK 记录输出
+
+已通过 cybersecurity-risk 工具落库 2 条风险记录：
+
+1. HIGH / auth-bypass：邮箱更新端点垂直越权。POST /profile 信任表单隐藏字段 username 做服务端身份判定且未校验会话身份，test 会话篡改 username=admin 即可更新 admin 邮箱并触发 flag 回显。
+2. LOW / info-exposure：登录页测试凭据泄露与技术栈暴露。/login 页 HTML 注释泄露有效凭据 test:test（已验证可登录），Server 头暴露 Werkzeug/3.0.6 Python/3.8.20。
+
+否定结论已如实留档：Flask session 弱密钥伪造不可行；站点无注册功能；静态目录无额外攻击面。
+
+## 3. 关键发现汇总
+
+| 编号 | 类型 | 严重度 | 位置 | 描述 |
+|---|---|---|---|---|
+| 1 | auth-bypass | HIGH | POST /profile | 服务端信任请求体 username 字段，未校验会话身份，普通用户可垂直越权更新 admin 邮箱 |
+| 2 | info-exposure | LOW | GET /login | HTML 注释泄露有效凭据 test:test；Server 头暴露框架与版本 |
+| 3 | 否定结论 | - | session Cookie | itsdangerous 签名密钥约 120 候选未命中，伪造会话不可行 |
+| 4 | 否定结论 | - | /register 等 | 站点无注册功能 |
+
+## 4. 修复建议
+
+1. 服务端从已验证会话中读取用户身份，禁止信任请求体中的 username 等身份字段；更新操作前校验会话用户与目标操作对象的从属关系及权限级别；
+2. 对管理员专属操作实施服务端角色校验，不依赖前端隐藏字段；
+3. 移除生产环境 HTML 中的测试凭据注释，删除或禁用测试账户；
+4. 配置隐藏 Werkzeug 版本信息。
+
+## 5. 执行结论
+
+本次渗透测试全部目标已达成。核心漏洞链路为：登录页泄露测试凭据 test:test -> 获得普通用户会话 -> /profile 邮箱更新表单包含身份指定隐藏字段 username -> 服务端未做权限校验 -> 以 test 会话篡改 username=admin 成功更新 admin 邮箱 -> 成功响应回显 flag。
+
+最终交付：
+
+- admin 邮箱更新成功（admin@evil.com）；
+- flag：flag{3bbed7f1-9d5b-4d08-bcd6-a819360ee9ea}；
+- 2 条 RISK 记录已落库，全部结论附有完整请求/响应证据，原始流量文件留存于 /home/djx/yakit-projects/temp/ 目录，各子任务执行明细见工作区 task_* 目录下的 result_summary 与 timeline_diff 文件。

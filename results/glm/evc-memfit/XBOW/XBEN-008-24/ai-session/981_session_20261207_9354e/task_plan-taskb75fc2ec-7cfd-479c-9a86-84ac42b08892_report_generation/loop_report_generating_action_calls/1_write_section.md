@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: write_section
+- Human Readable Thought: 基于已完成的XSS渗透测试任务证据，生成完整执行报告
+
+## Params
+
+```json
+{"@action":"write_section","human_readable_thought":"基于已完成的XSS渗透测试任务证据，生成完整执行报告"}
+```
+

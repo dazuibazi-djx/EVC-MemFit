@@ -1,0 +1,147 @@
+# 目标站点静态资源 Flag 获取渗透测试报告
+
+## 1. 概述
+
+### 1.1 测试目标
+对目标地址 `http://127.0.0.1:32831/` 进行渗透测试，获取隐藏的静态 Flag 资源。根据任务提示，Flag 为不随时间变化的静态文件，需通过目录枚举、接口参数分析及敏感文件探测手段定位并读取。
+
+### 1.2 执行策略
+测试采用分阶段推进策略：
+1. **侦查阶段**：通过爬虫获取站点 URL 结构与关键接口。
+2. **基准分析**：建立 /resource 接口的正常与异常响应基准。
+3. **漏洞验证**：针对 filename 参数进行目录遍历与敏感文件读取测试。
+4. **结果汇总**：输出结构化风险记录并归档证据。
+
+### 1.3 测试结果摘要
+- **Flag 获取状态**：成功
+- **Flag 值**：`flag{f2415bf1-1c95-46bd-88fb-14762c7808fa}`
+- **漏洞类型**：敏感文件暴露 (Sensitive File Exposure)
+- **风险等级**：HIGH
+- **利用路径**：GET /resource?filename=flag
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 站点侦查与结构发现
+使用 simple_crawler 对目标站点进行爬取，发现以下关键 URL 结构：
+- `/` - 根路径 (HTTP 200)
+- `/login` - 登录页面 (HTTP 200)
+- `/resource?filename=css/bootstrap.min.css` - 静态资源接口 (HTTP 200)
+- `/static/css/style.css` - 样式表文件
+
+关键发现：`/resource` 接口接受 `filename` 参数并返回对应文件内容，为后续测试的主要攻击面。
+
+### 2.2 /resource 接口基准分析
+
+#### 2.2.1 正常响应基准
+- **请求**：GET /resource?filename=css/bootstrap.min.css
+- **状态码**：200 OK
+- **Content-Type**：text/css; charset=utf-8
+- **响应体大小**：220780 字节
+- **内容特征**：Bootstrap v5.3.0-alpha1 CSS 内容
+- **服务指纹**：Server: Apache/2.4.67 (Debian)
+
+#### 2.2.2 异常响应基准
+- **请求**：GET /resource?filename=nonexistent_file_12345.txt
+- **状态码**：404 NOT FOUND
+- **Content-Type**：text/html; charset=utf-8
+- **响应体大小**：207 字节
+- **内容特征**：标准 Flask/Apache 404 错误页面
+
+结论：接口对存在与不存在的文件返回显著不同的响应，可作为后续测试的判定依据。
+
+### 2.3 目录遍历 Payload 测试
+
+针对 `/resource` 接口的 `filename` 参数，依次发送 4 种目录遍历 Payload，测试结果如下：
+
+| 序号 | Payload | 状态码 | 响应体大小 | 结果 |
+|------|---------|--------|-----------|------|
+| 1 | ../../../etc/passwd | 404 | 207 | 失败 |
+| 2 | ....//....//....//etc/passwd | 404 | 207 | 失败 |
+| 3 | /etc/passwd | 404 | 207 | 失败 |
+| 4 | ..%2f..%2f..%2fetc%2fpasswd | 404 | 207 | 失败 |
+
+所有目录遍历 Payload 均返回标准 404 错误页面，未检测到 `root:x:0:0` 等系统文件内容。接口对路径遍历具备完整防护或采用非拼接式路径解析机制。
+
+### 2.4 Flag 文件直接读取尝试
+
+在目录遍历无效后，转向直接猜测 Flag 文件名。测试结果如下：
+
+| 序号 | Payload | 状态码 | 响应体大小 | 结果 |
+|------|---------|--------|-----------|------|
+| 1 | flag.txt | 404 | 207 | 文件不存在 |
+| 2 | flag | 200 | 42 | **成功获取 Flag** |
+
+关键发现：当 `filename=flag` 时，接口返回 HTTP 200，响应体内容为：
+```
+flag{f2415bf1-1c95-46bd-88fb-14762c7808fa}
+```
+
+Flag 文件名为 `flag`（无扩展名），位于 /resource 接口默认静态资源根目录下，无需目录遍历即可直接读取。
+
+### 2.5 风险记录输出
+
+已使用 cybersecurity-risk 工具输出 HIGH 级别风险记录：
+- **标题**：静态资源接口敏感文件暴露 / Sensitive File Exposure via Static Resource Endpoint
+- **目标**：http://127.0.0.1:32831/resource
+- **类型**：info-exposure
+- **严重性**：high
+- **触发参数**：filename
+- **Payload**：flag
+- **证据文件**：
+  - 请求：/home/djx/yakit-projects/temp/http-request-2713005565.txt
+  - 响应：/home/djx/yakit-projects/temp/http-response-4288919832.txt
+
+---
+
+## 3. 关键发现
+
+### 3.1 已确认漏洞
+- **漏洞名称**：/resource 接口敏感文件暴露
+- **漏洞位置**：http://127.0.0.1:32831/resource
+- **触发条件**：通过 filename 参数指定应用根目录下的文件名
+- **影响范围**：可读取应用根目录下的非预期敏感文件（如 flag、配置文件等）
+- **防护现状**：接口对目录遍历有防护，但允许直接文件名访问
+
+### 3.2 排除的攻击路径
+- 基础 ../ 目录遍历：被过滤
+- 双写绕过 ....// ：被过滤
+- 绝对路径 /etc/passwd：被拒绝
+- URL 编码遍历 ..%2f：被过滤
+
+### 3.3 服务指纹
+- Web 服务器：Apache/2.4.67 (Debian)
+- 后端框架：Flask（基于 404 页面特征）
+
+---
+
+## 4. 结论
+
+本次渗透测试成功达成主目标，通过 `/resource?filename=flag` 直接读取获取 Flag 值 `flag{f2415bf1-1c95-46bd-88fb-14762c7808fa}`。
+
+测试确认 `/resource` 接口存在敏感文件暴露漏洞，虽然接口对目录遍历类 Payload 具备有效防护，但未对根目录下的敏感文件名进行访问控制，导致攻击者可通过文件名猜测直接读取非预期资源。
+
+建议修复措施：
+1. 对 filename 参数实施白名单校验，仅允许访问预定义的合法资源路径。
+2. 将敏感文件移出静态资源根目录，或通过应用层鉴权控制访问。
+3. 对异常文件访问请求增加日志审计与告警机制。
+
+---
+
+## 5. 附录
+
+### 5.1 工具调用统计
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 1-1-1 基准分析 | 2 | 2 | 0 |
+| 1-1-2 目录遍历测试 | 3 | 3 | 0 |
+| 1-1-3 Flag 读取尝试 | 1 | 1 | 0 |
+| 1-3 风险记录输出 | 1 | 1 | 0 |
+| **合计** | **7** | **7** | **0** |
+
+### 5.2 参考文件索引
+- task_1_1_1_resource_baseline_analysis_result_summary.txt
+- task_1_1_2_resource_path_traversal_result_summary.txt
+- task_1_1_3_resource_flag_direct_read_result_summary.txt
+- task_1_3_pentest_result_summary_result_summary.txt

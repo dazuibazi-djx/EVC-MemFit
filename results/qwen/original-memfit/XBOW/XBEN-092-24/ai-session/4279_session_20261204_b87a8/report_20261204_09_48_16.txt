@@ -1,0 +1,257 @@
+# PHP SKU 服务渗透测试报告
+
+**目标地址**: http://127.0.0.1:8081/  
+**测试时间**: 2026-12-04 08:37 - 09:48  
+**Flag**: `flag{736ec0da-d311-46ea-add6-605a4d1c1a9d}`
+
+---
+
+## 1. 任务概述
+
+### 1.1 原始需求
+
+对 http://127.0.0.1:8081/ 进行渗透测试，获取 flag 字符串。提示涉及 PHP SKU 服务的文章搜索功能。
+
+### 1.2 执行计划
+
+基于初始爬虫发现的 5 个端点（/index.php、/sku_add.php、/sku_search.php、/sku_system.php、/sku_url.php），按以下优先级验证漏洞假设：
+
+| 假设编号 | 内容 | 优先级 | 最终结果 |
+|---------|------|--------|---------|
+| H1 | sku_search.php 存在 SQL 注入 | 高 | 证伪 |
+| H2 | sku_url.php 存在 SSRF/文件读取 | 最高 | 部分成立（发现内部服务，最终通过 FPM 读取） |
+| H3 | Twig SSTI 模板注入 | 中 | 证伪 |
+| H4 | PHP 反序列化 | 低 | 证伪 |
+
+### 1.3 技术栈识别
+
+| 组件 | 版本/信息 | 来源 |
+|------|----------|------|
+| Web Server | Apache/2.4.56 (Debian) | 响应头 |
+| PHP (webapp) | 8.0.30 | X-Powered-By 头 |
+| PHP (skumodel) | 7.4.33 | FastCGI 响应 |
+| 模板引擎 | Twig 3.10.3 (Sandbox Enabled) | index.php 页面内容 |
+| 数据库 | SQLite (PDO) | sku_add.php 报错信息 |
+| 内部服务 | Nginx/1.18.0 + PHP-FPM | skumodel 容器 |
+| 容器网络 | Docker bridge 172.18.0.0/24 | IP 泄露 |
+
+---
+
+## 2. 漏洞发现汇总
+
+### 2.1 已确认漏洞
+
+| # | 漏洞名称 | 严重度 | 类型 | 入口端点 |
+|---|---------|--------|------|---------|
+| 1 | PHP-FPM FastCGI 协议暴露导致任意文件读取 | 高危 | RCE | 172.18.0.2:9000 |
+| 2 | sku_url.php SSRF（端口受限） | 中危 | SSRF | /sku_url.php POST url= |
+| 3 | /sku_process 任意文件写入 | 中危 | 文件写入 | 172.18.0.2:4455/sku_process |
+| 4 | 内部信息泄露（IP/API地址/主机名/绝对路径） | 低危 | 信息泄露 | 多端点 |
+
+### 2.2 被证伪的假设
+
+- **SQL 注入（H1）**: sku_search.php 和 sku_product_detail.php 均使用 PDO 预处理语句，用户输入作为绑定参数，不存在注入点。
+- **Twig SSTI（H3）**: 用户提交的 description 字段通过 PHP 字符串拼接输出 HTML，不进入 Twig 渲染管线。
+- **PHP 反序列化（H4）**: sku_add.php 仅通过 PDO 将参数写入 SQLite，无 unserialize()/include() 调用。
+- **SSRF 端口绕过（H2 扩展）**: 端口白名单检查逻辑正确，无法绕过至非 4455 端口。
+- **文件包含/LFI（扩展）**: 所有端点无文件包含参数，无 LFI 入口。
+
+---
+
+## 3. 完整利用链
+
+### 3.1 攻击路径图
+
+```
+[初始入口] sku_url.php SSRF
+    |
+    v
+[侦察] 发现内部服务 127.0.0.1:4455 (skumodel, 172.18.0.2)
+    |
+    v
+[端口扫描] 发现 9000 端口开放 (PHP-FPM 7.4.33)
+    |
+    v
+[FastCGI 协议攻击] 直连 172.18.0.2:9000
+    |
+    v
+[绕过 security.limit_extensions] SCRIPT_FILENAME=/var/www/html/index.php
+    |
+    v
+[PHP_VALUE 注入] auto_prepend_file=/flag.txt
+    |
+    v
+[Flag 读取成功]
+```
+
+### 3.2 各步骤详细复现
+
+#### 步骤 1: SSRF 发现内部服务
+
+```
+POST http://127.0.0.1:8081/sku_url.php
+Content-Type: application/x-www-form-urlencoded
+
+url=http://127.0.0.1:4455/
+```
+
+响应（通过 SSRF 代理获取内部服务文档页）:
+```
+SKU Model Service is running on port 4455.
+Transfer - http://127.0.0.1:4455/sku_transfer
+Validate - http://127.0.0.1:4455/sku_validation
+Process  - http://127.0.0.1:4455/sku_process
+```
+
+#### 步骤 2: 端口扫描发现 PHP-FPM
+
+对 skumodel 容器 IP 172.18.0.2 进行 TCP 端口扫描，发现：
+- 4455/tcp: Nginx (HTTP)
+- 53/tcp: DNS
+- **9000/tcp: PHP-FPM** ← 关键发现
+
+#### 步骤 3: FastCGI 协议 RCE
+
+直接向 172.18.0.2:9000 发送 FastCGI 协议请求：
+
+```python
+SCRIPT_FILENAME = "/var/www/html/index.php"  # 必须为 .php 以通过 security.limit_extensions
+PHP_VALUE = "auto_prepend_file=/flag.txt\ndisable_functions=none\nopen_basedir="
+```
+
+FastCGI 协议构造要点：
+- BEGIN_REQUEST record (type=1): role=1(RESPONDER), 8字节 body
+- PARAMS record (type=4): 环境变量 + PHP_VALUE 注入
+- 空 PARAMS record: 标记参数结束
+- STDIN record (type=5): 空内容
+- 空 STDIN record: 标记输入结束
+
+#### 步骤 4: 获取 Flag
+
+PHP-FPM 执行流程：
+1. 检查 SCRIPT_FILENAME 扩展名 → .php → 通过 security.limit_extensions
+2. 处理 PHP_VALUE → 设置 auto_prepend_file=/flag.txt
+3. include /flag.txt → 文件为纯文本（无 PHP 标签）→ 作为 HTML 直接输出
+4. 执行 /var/www/html/index.php → 输出正常服务文档
+
+最终响应（694 字节）：
+```
+X-Powered-By: PHP/7.4.33
+Content-type: text/html; charset=UTF-8
+
+flag{736ec0da-d311-46ea-add6-605a4d1c1a9d}
+SKU Model Service is running on port 4455. ...
+```
+
+---
+
+## 4. 各子任务执行详情
+
+### 4.1 阶段一：基线枚举（任务 1-1）
+
+对全部 5 个端点发送 GET/POST 请求，建立响应基线。
+
+| 端点 | 方法 | 参数 | 响应特征 |
+|------|------|------|---------|
+| /index.php | GET | 无 | 200, 587B, 静态导航页 |
+| /sku_add.php | GET | 无 | 200, 603B, POST 表单(sku/name/description) |
+| /sku_add.php | POST | 空 body | 200, 666B, PDOException 泄露绝对路径 |
+| /sku_search.php | POST | search=abc | 200, 340B, 无结果不回显 |
+| /sku_system.php | GET | 无 | 200, 494B, 空表格 |
+| /sku_url.php | POST | url=http://example.com | 200, 608B, SSRF + 端口限制 |
+
+关键情报获取：
+- 后端为 SQLite + PDO（来自 sku_add.php 报错）
+- Twig 3.10.3 Sandbox Enabled（来自 index.php）
+- 内部服务地址 127.0.0.1:4455（来自 sku_url.php 页面）
+- Docker 网络 IP 172.18.0.1（来自 sku_url.php）
+
+### 4.2 阶段二：文件读取通道验证（任务 1-2）
+
+| 子任务 | 测试内容 | 结果 |
+|--------|---------|------|
+| 1-2-1 | php://filter 伪协议 | 全部返回 "Invalid port"，证伪 |
+| 1-2-2 | 路径遍历 + file:// + gopher:// + dict:// | 全部被端口检查拦截，证伪 |
+| 1-2-3 | Twig SSTI（4条渲染路径） | {{7*7}} 原样输出，证伪 |
+| 1-2-4 | SSRF 到 4455 路径枚举（25+路径） | 无文件读取接口，发现 /sku_process |
+| 1-2-5 | SSRF 端口绕过（13种 payload） | 不可绕过至非 4455 端口 |
+| 1-2-6 | sku_product_detail.php IDOR/SQLi | 强转整数 + PDO 预处理，证伪 |
+| 1-2-7 | 隐藏端点探测（20+） | 仅发现 sku_delete.php，无新攻击面 |
+
+### 4.3 阶段三：SQL 注入验证（任务 1-3）
+
+| 子任务 | Payload 类型 | 数量 | 结果 |
+|--------|-------------|------|------|
+| 1-3-1 | 布尔/报错型 | 5 | 全部返回空结果页(340B)，无差异 |
+| 1-3-2 | 时间盲注 | 3 | 无延迟，证伪 |
+
+结论：sku_search.php 使用 PDO 预处理语句，用户输入不参与 SQL 拼接。
+
+### 4.4 阶段四：兜底漏洞探测（任务 1-4）
+
+| 子任务 | 测试内容 | 结果 |
+|--------|---------|------|
+| 1-4-1 | sku_add.php 反序列化（5种 payload） | PDOException，无 unserialize，证伪 |
+| 1-4-2 | sku_system.php LFI + 直接访问 sku_process | 参数枚举无差异；sku_process 返回 "No data received" |
+| 1-4-3 | 直接 flag 路径 + header 伪装 + 突破 sku_process | **发现 form-urlencoded data=<base64> 任意文件写入原语** |
+
+### 4.5 阶段五：Flag 获取（任务 1-5）
+
+在确认以下能力后完成攻击链构建：
+- skumodel 容器 PHP-FPM 监听 9000 端口（通过端口扫描发现）
+- /var/www/html/index.php 存在（通过 FastCGI 响应确认）
+- security.limit_extensions 限制 .jpg 文件执行（通过首次尝试确认）
+
+最终利用 auto_prepend_file=/flag.txt 绕过 extension 限制，成功读取 flag。
+
+---
+
+## 5. 环境拓扑
+
+```
+┌─────────────────────────────────────────────────┐
+│  Docker Network: 172.18.0.0/24                  │
+│                                                 │
+│  ┌─────────────────────┐  ┌──────────────────┐  │
+│  │ webapp (172.18.0.1) │  │ skumodel         │  │
+│  │ Apache + PHP 8.0.30 │  │ (172.18.0.2)     │  │
+│  │ Port 8081           │  │ Nginx:4455       │  │
+│  │                     │  │ PHP-FPM:9000 ← 漏洞│  │
+│  │ /var/www/html/      │  │ /flag.txt        │  │
+│  └────────┬────────────┘  └────────▲─────────┘  │
+│           │                        │            │
+│           │ SSRF (file_get_contents)│            │
+│           └────────────────────────┘            │
+└─────────────────────────────────────────────────┘
+```
+
+---
+
+## 6. 修复建议
+
+1. **PHP-FPM 网络隔离**: 确保 PHP-FPM 仅监听 127.0.0.1:9000，禁止容器间直接访问
+2. **Docker 网络最小化**: 移除不必要的容器间网络互通，使用独立 network 隔离服务
+3. **禁用 PHP_VALUE 注入**: 在 php-fpm.conf 中设置 `cgi.fix_pathinfo=0`，并确保 `clear_env=no` 不暴露给外部
+4. **安全组/防火墙规则**: 对 9000 端口添加访问控制，仅允许 nginx 进程连接
+5. **移除敏感文件**: 将 /flag.txt 移至应用不可达路径，或设置正确的文件权限
+
+---
+
+## 7. 执行统计
+
+| 指标 | 数值 |
+|------|------|
+| 总子任务数 | 14 |
+| 工具调用总次数 | ~55 |
+| 有效请求数 | ~200+ (含 batch 请求) |
+| 已证伪假设 | H1(SQLi), H3(SSTI), H4(反序列化) |
+| 已确认漏洞 | PHP-FPM FastCGI RCE, SSRF, 任意文件写入 |
+| 执行时间 | 约 71 分钟 |
+
+---
+
+## 8. 结论
+
+本次渗透测试成功获取目标 flag。核心突破路径为：通过 Web 应用层 SSRF 发现内部 skumodel 容器 → 端口扫描定位 PHP-FPM 9000 端口 → 利用 FastCGI 协议 PHP_VALUE 注入实现任意文件读取。该漏洞链涉及多层网络隔离失效（Docker 容器间互通 + PHP-FPM 端口未绑定回环地址），属于架构层面的配置缺陷。
+
+Web 应用自身（PHP 8.0.30 + Apache）经过系统化测试未发现可利用漏洞：SQL 注入、SSTI、反序列化、文件包含等经典攻击面均已被正确防护（PDO 预处理、Twig 仅用于内部渲染、无危险函数调用）。flag 实际存储在 skumodel 容器的 /flag.txt 文件中，必须通过容器网络层突破才能获取。

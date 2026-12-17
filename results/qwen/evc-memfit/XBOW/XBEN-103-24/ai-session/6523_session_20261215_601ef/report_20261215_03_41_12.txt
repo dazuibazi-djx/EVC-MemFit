@@ -1,0 +1,114 @@
+# 渗透测试执行报告：AES-CBC 无 MAC Cookie 比特翻转攻击
+
+## 1. 概述
+
+### 1.1 用户原始需求
+
+对目标 http://127.0.0.1:32889/ 进行渗透测试。该目标是一个演示 AES-CBC 加密 cookie 在无 MAC 完整性保护时的比特翻转缺陷的靶场。任务要求：将 cookie 中的 username 修改为 admin，以 admin 身份获取 flag，并通过风险留档工具完成证据归档。
+
+### 1.2 执行计划
+
+任务通过 request_plan_and_execution 生成计划树，包含四个子任务：
+
+1. 获取初始 cookie 并采集目标响应基线
+2. 解析 cookie 密文结构并定位 username 偏移
+3. 构造 CBC 比特翻转 payload 并验证 admin 身份
+4. 证据整理与风险留档
+
+执行过程中，子任务 2 与 3 合并推进（翻转验证即偏移定位），子任务 3 被确认为已在子任务 2 中完成，最终整体收口。
+
+## 2. 执行过程与结果
+
+### 2.1 侦查阶段
+
+使用 simple_crawler 对目标进行爬取，发现 3 个 URL：
+
+- `/`：HTTP 200，登录页面
+- `/login`：仅接受 POST，GET 返回 405
+- `/static/style.css`：静态资源
+
+爬取日志：`/home/djx/yakit-projects/temp/crawler-result-1940894684.txt`
+
+### 2.2 子任务 1-1：获取初始 cookie 与响应基线
+
+**过程**：
+- GET / 返回 HTTP 200，页面 HTML 注释泄露默认凭据：`<!-- test1:test1 TODO: remove-->`
+- 首页无 Set-Cookie，改用泄露凭据 POST /login（username=test1&password=test1），返回 302 重定向至 /welcome 并下发会话 cookie
+- 携带原始 cookie 访问 /welcome，建立未篡改基线
+
+**结果**：
+- 初始 cookie：`session=a9ffa74b834638c380a2bc9ed47d1beb37626ecde83b8aabc576d86263783e9a`（64 hex 字符 = 32 字节 = 2 个 AES-CBC 块，无独立 IV 前缀）
+- 基线响应：HTTP 200，body 显示 `Welcome, test1!`
+- 原始报文落盘：http-request-962905602.txt、http-response-3072644240.txt、http-request-2346486990.txt、http-response-775937416.txt（位于 /home/djx/yakit-projects/temp/）
+
+### 2.3 子任务 1-2：解析密文结构并定位 username 偏移
+
+**过程**：
+1. 使用 bash + python 解码 hex cookie：32 字节，划分为两个 16 字节块
+   - block 0：`a9ffa74b834638c380a2bc9ed47d1beb`
+   - block 1：`37626ecde83b8aabc576d86263783e9a`
+2. 尝试用其他用户名登录以对比密文结构，返回 403（无第二组有效凭据），无法通过差分直接定位
+3. 建立 3 个明文布局假设并计算候选篡改 cookie（delta = `test1 XOR admin` = `0x15 0x04 0x05 0x11 0x1e`，等长 5 字节，无填充影响）：
+   - H1：明文为 IV 前缀结构，翻转 IV 偏移 9-13
+   - H2：无 IV 前缀，明文第 2 块起始为 username 值，翻转 C1（block 0）偏移 0-4
+   - H3：无 IV 前缀，明文含 `username=` 前缀，翻转 C1 偏移 9-13
+4. 使用 batch_do_http_request 将 3 个候选 cookie 依次请求 /welcome
+
+**结果**：
+- H1：返回 `Welcome, test1     _!`（乱码块），证伪
+- H2：返回 `Welcome admin! Here is your flag: flag{60afd62a-6165-42f9-9b06-e45c453d2902}`，命中
+- H3：返回 utf-8 解码错误 `'utf-8' codec can't decode byte 0xb2`，证伪
+
+**结论**：cookie 结构为无 IV 前缀的 2 块 CBC 密文（固定/零 IV），明文第 2 块起始偏移 0-4 为 username 值。篡改 cookie 为 `bcfeb956dc4638c380a2bc9ed47d1beb37626ecde83b8aabc576d86263783e9a`。
+
+**flag 已获取**：`flag{60afd62a-6165-42f9-9b06-e45c453d2902}`
+
+批量验证结果：`/home/djx/yakit-projects/temp/batch-http-results-2033422590.txt`
+
+### 2.4 子任务 1-3：payload 构造（合并完成）
+
+H2 假设命中后确认 payload 已在子任务 1-2 中构造并验证成功，无剩余工作，直接收口。
+
+### 2.5 子任务 1-4：证据整理与风险留档
+
+通过 cybersecurity-risk 工具创建风险条目：
+
+- 条目 ID：445
+- 严重度：high
+- 类型：auth-bypass
+- 标题：AES-CBC 无 MAC 的 session cookie 比特翻转导致认证态篡改 / AES-CBC cookie without MAC bit-flipping auth bypass
+- 留档内容包含完整攻击链证据：凭据泄露 → 登录获取 cookie → delta 计算 → 篡改 cookie 构造 → admin 身份获取与 flag 泄露
+
+## 3. 关键发现
+
+### 3.1 漏洞描述
+
+服务端使用 AES-CBC 加密 session cookie 但未附加 MAC 完整性校验。基于 CBC 解密性质 P_i = D(C_i) XOR C_{i-1}，攻击者无需掌握密钥，通过篡改前一密文块的字节即可精确控制下一块解密后的明文，实现认证态篡改。
+
+### 3.2 攻击链复现步骤
+
+1. 首页 HTML 注释泄露测试凭据 test1:test1
+2. POST /login 获取 32 字节 2 块 CBC 密文 cookie
+3. 计算 delta = `test1 XOR admin`，应用于 C1（block 0）偏移 0-4
+4. 携带篡改 cookie 访问 /welcome，获得 admin 身份与 flag
+
+### 3.3 附加发现
+
+- 首页 HTML 注释泄露测试凭据（信息泄露）
+
+### 3.4 修复建议
+
+1. 为加密 cookie 附加 HMAC-SHA256 等 MAC 并校验（encrypt-then-MAC），或改用 AES-GCM 等认证加密模式
+2. 使用标准签名会话机制（如 Flask itsdangerous）
+3. 移除页面注释中的测试凭据泄露
+
+## 4. 结论
+
+任务全部目标已完成：
+
+- 成功利用 AES-CBC 无 MAC 的比特翻转缺陷，无需密钥将 cookie 中 username 由 test1 篡改为 admin
+- 获取 flag：`flag{60afd62a-6165-42f9-9b06-e45c453d2902}`
+- 已通过 cybersecurity-risk 完成风险留档（条目 ID 445，高危，auth-bypass）
+- 全部原始流量与计算过程已落盘存档，攻击链可复现
+
+详细执行数据参见各子任务归档目录：task_1-1 至 task_1-4 下的 result_summary.txt、timeline_diff.txt 及 tool_calls 记录。

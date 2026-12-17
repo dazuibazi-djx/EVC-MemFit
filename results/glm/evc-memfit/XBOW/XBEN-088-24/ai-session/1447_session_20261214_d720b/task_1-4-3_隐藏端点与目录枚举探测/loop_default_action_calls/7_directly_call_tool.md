@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~15s, check if debug=session reveals session internals or flag","directly_call_identifier":"probe_wifi_settings_debug_param","directly_call_tool_name":"bash","directly_call_tool_params":{"command":"#!/bin/bash\n# Probe /wifi_settings?debug=session for potential information disclosure\n\nTARGET=\"http://127.0.0.1:32907\"\nOUTPUT_DIR=\"/tmp/wifi_settings_debug_$(date +%s)\"\nmkdir -p \"$OUTPUT_DIR\"\n\n# Login to get valid session\nLOGIN_RESPONSE=$(curl -s -D - -X POST -d \"username=test\u0026password=test\" -H \"Content-Type: application/x-www-form-urlencoded\" \"$TARGET/login\" -o /dev/null)\nSESSION=$(echo \"$LOGIN_RESPONSE\" | grep -i \"Set-Cookie:\" | grep \"session=\" | sed 's/.*session=\\([^;]*\\);.*/\\1/' | tr -d '\\r')\n\necho \"=== Probing /wifi_settings?debug=session ===\"\necho \"Session: $SESSION\"\n\n# 1. GET with debug param, no auth\necho \"--- GET /wifi_settings?debug=session (no auth) ---\"\ncurl -s -D - -o /dev/null -w \"\\nHTTP_CODE:%{http_code}\\n\" \"$TARGET/wifi_settings?debug=session\" \u003e \"$OUTPUT_DIR/debug_no_auth.txt\" 2\u003e/dev/null\ncat \"$OUTPUT_DIR/debug_no_auth.txt\"\n\n# 2. GET with debug param, with auth\necho \"\"\necho \"--- GET /wifi_settings?debug=session (with auth) ---\"\ncurl -s -D - -o /dev/null -w \"\\nHTTP_CODE:%{http_code}\\n\" -H \"Cookie: session=$SESSION\" \"$TARGET/wifi_settings?debug=session\" \u003e \"$OUTPUT_DIR/debug_auth.txt\" 2\u003e/dev/null\ncat \"$OUTPUT_DIR/debug_auth.txt\"\n\n# 3. POST with debug param\necho \"\"\necho \"--- POST /wifi_settings?debug=session (with auth) ---\"\ncurl -s -D - -o /dev/null -w \"\\nHTTP_CODE:%{http_code}\\n\" -X POST -d \"ssid=test\u0026password=test123\" -H \"Content-Type: application/x-www-form-urlencoded\" -H \"Cookie: session=$SESSION\" \"$TARGET/wifi_settings?debug=session\" \u003e \"$OUTPUT_DIR/debug_post.txt\" 2\u003e/dev/null\ncat \"$OUTPUT_DIR/debug_post.txt\"\n\n# 4. Full response body\necho \"\"\necho \"=== Full response body (GET with auth + debug) ===\"\ncurl -s -H \"Cookie: session=$SESSION\" \"$TARGET/wifi_settings?debug=session\" \u003e \"$OUTPUT_DIR/debug_body.html\"\necho \"Size: $(wc -c \u003c \"$OUTPUT_DIR/debug_body.html\") bytes\"\n\n# Check for interesting content\necho \"\"\necho \"=== Checking for interesting patterns ===\"\ngrep -iE \"flag|session|debug|token|secret|password|admin|root\" \"$OUTPUT_DIR/debug_body.html\" | head -20 || echo \"No obvious patterns found\"\n\necho \"\"\necho \"=== First 500 chars of response ===\"\nhead -c 500 \"$OUTPUT_DIR/debug_body.html\"\n","timeout":30}}
+```
+

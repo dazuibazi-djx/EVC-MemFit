@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: submit_task_result
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"submit_task_result","artifacts":["/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-135425_pid1243553/aispace/1_session_20261205_bdd6d/task_plan-taskc0b54fda-4a05-4797-a4de-38ac097bb276_tete_混淆实验/tool_calls/1_do_http_request_tete_xchunked/combined_output.txt","/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-135425_pid1243553/aispace/1_session_20261205_bdd6d/task_plan-taskc0b54fda-4a05-4797-a4de-38ac097bb276_tete_混淆实验/tool_calls/2_do_http_request_tete_space_header/combined_output.txt","/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-135425_pid1243553/aispace/1_session_20261205_bdd6d/task_plan-taskc0b54fda-4a05-4797-a4de-38ac097bb276_tete_混淆实验/tool_calls/3_do_http_request_tete_dup_identity/combined_output.txt","/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-135425_pid1243553/aispace/1_session_20261205_bdd6d/task_plan-taskc0b54fda-4a05-4797-a4de-38ac097bb276_tete_混淆实验/tool_calls/4_do_http_request_tete_case_mix/combined_output.txt"],"evidence_ids":["tete_probe"],"identifier":"submit_tete_experiment","summary":"TE.TE 混淆实验完成，结论：**TE.TE 不成立**，haproxy 不因混淆丢弃 TE 头；唯一走私方向仍为 CL.TE。\n\n一、四个变体（均带 `Content-Length: 4` 与 body `1\\r\\nZ\\r\\nQ`，形成 CL/TE 冲突）：\n\n| 变体头 | 结果 | 耗时 |\n|---|---|---|\n| `Transfer-Encoding: xchunked` | 无响应，`read first byte failed` i/o timeout | 6000ms |\n| `Transfer-Encoding : chunked`（头名与冒号间带空格） | **400 Bad request**，90 字节 | 22ms |\n| 双 TE：`chunked` + `identity` | 无响应，i/o timeout | 6002ms |\n| `transfer-encoding: Chunked`（大小写混合） | 无响应，i/o timeout | 6002ms |\n\n二、头名带空格变体的 400 响应全文（关键指纹）：\n```\nHTTP/1.1 400 Bad request\nCache-Control: no-cache\nConnection: close\nContent-Type: text/html\nContent-Length: 90\n\n\u003chtml\u003e\u003cbody\u003e\u003ch1\u003e400 Bad request\u003c/h1\u003e\nYour browser sent an invalid request.\n\u003c/body\u003e\u003c/html\u003e\n```\n**无 Server 头**，既不是 Apache 的 342 字节 `iso-8859-1` 页，也不是 Werkzeug 的 167 字节页 —— 是 haproxy 自身的错误页。\n\n三、判定：\n- `xchunked`、双 TE、大小写混合三种混淆**仍被 haproxy 识别为 chunked**，并复现与 CL.TE 完全一致的挂起（前端按 CL=4 结束、后端按 TE 等 chunk）→ haproxy 对 TE 值做宽松 token 匹配，不会因混淆而丢弃该头，故不存在「一方识别、一方忽略」的 TE.TE 差异。\n- 头名带空格的畸形头被 haproxy 在解析阶段直接判为非法请求并 400 拒绝（Connection: close），报文根本到不了后端，也无法构成走私。\n- 结论：**TE.TE 无独立利用价值；真实且唯一的走私类型为 CL.TE**（前端 haproxy 用 Content-Length、下游 Apache/Werkzeug 用 Transfer-Encoding: chunked）。\n\n四、可稳定复现的形态（供利用阶段使用）：只要 `Transfer-Encoding: chunked`（含 xchunked/大小写/双 TE 变体）+ `Content-Length` 且 CL 小于 chunked 实际内容，即稳定复现挂起，可作为前缀投毒载体；利用时应使用标准 `Transfer-Encoding: chunked` 形式以保证两段报文都被正确透传。"}
+```
+

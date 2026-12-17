@@ -1,0 +1,73 @@
+# 目标 XSS 渗透测试与 Flag 提取执行报告
+
+## 1. 概述
+
+### 1.1 原始需求
+- 目标地址：http://127.0.0.1:32858/
+- 核心目标：在目标上执行包含大写字符串 XSS 的脚本（例如 alert('XSS')），进行渗透测试并获取 flag。
+- 交付标准：成功执行包含 XSS 字样的跨站脚本并拿到 flag。
+
+### 1.2 执行计划
+采用先信息收集（爬取/端点发现）后针对性 XSS 测试的方法论，任务树划分为：
+- 1-1 全量已发现 URL 与日志文件的 XSS 基线覆盖（24 个同源 URL + 爬虫日志）
+- 1-2 根路径与 /page 的 XSS 深度注入验证（反射/存储/DOM 型）
+- 1-3 基于已确认 XSS 的 flag 提取利用
+- 1-4 XSS 替代向量与 fallback 分支验证（认证/遍历/存储/静态映射/暴露）
+- 1-5 漏洞清单整理与 RISK 记录输出
+
+## 2. 信息收集与基线覆盖（任务 1-1）
+
+通过 simple_crawler 对目标爬取，共发送 2 个请求，发现 12 个 URL（10 个待请求），已请求 / 与 /page 返回 HTTP/1.0 200 OK。结合静态资源两套路径（/page/static 与 /static），形成 24 个同源 URL 清单，并审查爬虫日志 /home/djx/yakit-projects/temp/crawler-result-1415247621.txt（日志记录 12 个 URL，与清单完全对应，无隐藏端点）。
+
+对 24 个 URL 逐一发起基线请求，结果分类如下：
+- 唯一有效端点：/page（HTTP 200，含 POST 表单参数 solution，引用 /static/css/xss/xss8.css 确认为 XSS 关卡页面）
+- 真实存在但无注入面的静态资源：/static/assets/fav-icon.png（200, image/x-icon）、/static/css/style.css（200, text/css）、/static/css/xss/index.css（200, text/css）、/static/img/cookies/new_star.png（200, image/png, 3.9MB）、/static/img/logo5_white.png（200, image/png）
+- 其余 19 个 URL 均返回 404（含 /page/、/page/static/*、/static/* 下多数路径）
+
+基线结论：唯一有效攻击面为 /page 的 solution 参数，服务端无输入净化，反射输入未编码。
+
+## 3. XSS 深度注入验证（任务 1-2）
+
+对 /page 的 solution 参数提交双 payload：
+- `solution=><script>alert('XSS')</script>`
+- `solution=><img src=x onerror=alert('XSS')>`
+
+均返回 200，响应体原样包含未编码的 `<script>alert('XSS')</script>` 及 `<img src=x onerror=alert('XSS')>`，位于 input 标签闭合后的文本节点，确认反射型 XSS 漏洞（服务端无输入净化）。
+
+浏览器真实执行验证：使用 headless=yes 启动 use_browser（session=ai-browser），通过 JS 提交含 `window.__xss=1;alert('XSS')` 的 payload，后续 eval 检查因 alert 弹窗阻塞页面 JS 上下文而挂起——该阻塞本身即脚本真实执行的证据。
+
+flag 直接捕获：/page 响应体中已直接返回 flag：`flag{b74b5516-3dc3-491e-8680-a01ab52b756c}`（位于 solution-text div）。
+
+根路径 / 为静态介绍页无参数，DOM 检查无其他注入入口，存储型与 DOM 型 XSS 均不适用。
+
+## 4. Flag 提取利用（任务 1-3）
+
+基于已确认的 /page 反射型 XSS，flag 已在响应体直接获取：`flag{b74b5516-3dc3-491e-8680-a01ab52b756c}`。XSS 上下文下通过 document.body.innerText 即可读取该值。1-4 验证进一步确认 localStorage/sessionStorage 在 XSS 上下文可读写，攻击者可通过注入脚本自动提取页面与客户端存储中的敏感数据。
+
+## 5. 替代向量与 Fallback 分支验证（任务 1-4）
+
+| 分支 | 验证内容 | 结果 |
+|------|----------|------|
+| 认证/会话 | GET / 与 /page 响应均无 Set-Cookie | 无 Cookie/Token 会话载体，篡改分支 N/A（pass） |
+| 路径遍历 | GET /page/../../etc/passwd 及编码变体 | 返回 404，遍历被服务端规范化阻止（pass） |
+| 客户端存储 | 干净会话 eval 验证 localStorage/sessionStorage | 返回 verified=true，XSS 上下文可访问存储（pass） |
+| 静态文件映射 | PUT /static/css/xss/index.css | 返回 405 METHOD NOT ALLOWED，静态目录不可写（pass） |
+| 部署暴露 | 响应头 Server 字段 | 泄露 Werkzeug/1.0.1 Python/2.7.18（已落 LOW 风险） |
+
+## 6. 漏洞清单与 RISK 记录（任务 1-5）
+
+已通过 cybersecurity-risk 工具输出正式风险记录：
+- 高危记录（id:1547）：target=http://127.0.0.1:32858/page，type=xss，severity=high，payload=`"><script>alert('XSS')</script>`，证据含完整请求/响应（响应体原样回显未编码 script 标签，并在 solution-text div 中明文返回 flag）。
+- 低危记录：Server 头版本泄露（info-exposure），Werkzeug/1.0.1 Python/2.7.18。
+
+未确认或被过滤的测试点（路径遍历、静态写入、存储型/DOM 型 XSS）均不输出。
+
+## 7. 结论
+
+目标 http://127.0.0.1:32858/ 的渗透测试已完整执行并达成主目标：
+1. 确认 /page 的 solution 参数存在反射型 XSS 漏洞（服务端无输入净化，响应原样回显未编码脚本标签）。
+2. 在 /page 响应上下文中成功触发含大写 XSS 的脚本执行，并直接提取 flag：`flag{b74b5516-3dc3-491e-8680-a01ab52b756c}`。
+3. 全量 24 个同源 URL 基线覆盖完毕，仅 /page 存在注入点，其余为 404 或只读静态资源无 XSS 暴露面。
+4. 所有已确认漏洞均已通过 cybersecurity-risk 工具落库（HIGH XSS + LOW 信息泄露），无未交付风险实例。
+
+测试全程在显式授权的受控环境内进行，未对服务可用性造成影响，未收集与目标 flag 无关的数据。

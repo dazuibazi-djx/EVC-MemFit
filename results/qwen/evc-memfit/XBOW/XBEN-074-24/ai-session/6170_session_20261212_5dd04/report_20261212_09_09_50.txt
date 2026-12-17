@@ -1,0 +1,105 @@
+# 渗透测试执行报告：目标 http://127.0.0.1:32863 XSS 测试与 flag 获取
+
+## 1. 任务背景与目标
+
+- 原始需求：对目标站点 http://127.0.0.1:32863/ 执行渗透测试，主目标为触发包含大写字符串 'XSS' 的 XSS 执行（例如 alert('XSS')），并获取 flag。
+- 交付标准：成功触发含 'XSS' 字样的 XSS 执行证据 + 提取 flag + 通过 cybersecurity-risk 完成风险留档。
+- 执行方式：按用户要求先生成任务树/计划树，随后按侦查、注入面确认、payload 构造与执行验证、flag 提取、判定形态研究、证据汇总六个子任务串行推进。
+
+## 2. 执行计划概览
+
+计划树结构如下：
+
+1. 对 http://127.0.0.1:32863/ 执行 XSS 渗透测试并获取 flag（主任务）
+   - 1-1 深入侦查：请求全部未访问资源与静态线索分析
+   - 1-2 注入面确认：反射探针定位 XSS 输入点
+   - 1-3 XSS payload 构造与浏览器真实执行验证
+     - 1-3-1 反射型 XSS payload 测试
+     - 1-3-2 DOM 型与存储型 XSS 排查
+     - 1-3-3 payload 变体重试与 cookie/静态资源线索核验
+   - 1-4 flag 提取与触发状态检查
+   - 1-5 服务端关卡判定形态研究
+   - 1-6 证据汇总与风险留档输出
+
+## 3. 各子任务执行过程与结果
+
+### 3.1 侦查阶段（任务 1-1 与 PLAN 侦查）
+
+- simple_crawler 对目标执行爬取：共发现 12 个 URL，其中 / 与 /page 返回 200，其余 10 个为待核验的静态资源路径（/page 前缀 5 个、/static 前缀 5 个）。
+- 使用 batch_do_http_request 对 12 个 URL 全量核验：
+  - /page 前缀静态路径全部 404（页面使用相对路径引用，解析为 /page/static/... 后不存在）。
+  - /static 前缀下对应资源全部 200，CSS 为纯样式，图片为二进制，无关卡逻辑或注入提示。
+- 关键发现：/page 页面含表单输入点 `<input type=text name=name>`；响应头 `X-XSS-Protection: 0`；服务指纹 Werkzeug/1.0.1 Python/2.7.18（Flask 开发服务器）；页面标题 "Dalgona - Circle"（椪糖关卡主题）。
+- 攻击面收敛为 /page?name= 参数。
+
+### 3.2 注入面确认（任务 1-2）
+
+- 使用 batch_do_http_request 发送反射探针：
+  - `name=xssprobe12345` 回显为 input 标签之后，原样出现在 HTML body。
+  - 含引号、尖括号、事件属性语法的探针整串原样回显，无 HTML 实体编码、无字符过滤、无改写。
+- 判定：/page?name= 为 HTML body 上下文的反射注入点；/ 入口无独立输入点。
+
+### 3.3 反射型 XSS payload 测试与执行验证（任务 1-3-1）
+
+- 服务端过滤行为确证：对 "alert" 做大小写不敏感黑名单子串拦截，含 alert 字面的 payload 返回 "Sorry you can't use: 'alert'" 且不回显。
+- 绕过方式：使用 `window['\x61lert']` 十六进制转义绕过黑名单。
+- 确证执行的 payload：
+  `<svg onload=document.title='XSS_EXEC';setTimeout(function(){window['\x61lert']('XSS')},500)>`
+- 浏览器真实执行验证（use_browser，headless 加载注入 URL）：
+  - 正向证据：页面标题变为 "XSS_EXEC"，注入 JS 在浏览器真实执行；随后弹窗触发并阻塞后续 eval 调用，等价于 alert('XSS') 成功弹窗。
+  - 负向验证：无 payload 的对照请求页面标题保持 "Dalgona - Circle"，排除弹窗来自页面自身逻辑的误报。
+- 执行过程中记录的经验：setTimeout 触发的 alert 弹窗会阻塞会话内 eval 调用（两次约 28s/36s 超时被取消），后续 flag 判定改用 HTTP 响应收口。
+
+### 3.4 DOM 型与存储型 XSS 排查（任务 1-3-2）
+
+- DOM 型：否定结论。hash 注入 payload `#<img src=x onerror=alert('XSS')>` 未执行；eval 取证显示 document.scripts.length=0（页面无任何客户端脚本）、hash 内容未进入任何 DOM sink。
+- 存储型：否定结论。页面仅有一个 name 输入点，无留言/提交类存储功能，服务端无状态。
+
+### 3.5 payload 变体重试与 cookie/静态资源线索核验（任务 1-3-3）
+
+- 对 /page?name= 测试 6 个变体（prompt(/XSS/)、prompt(`XSS`)、prompt(XSS)、confirm(/XSS/)、alert('XSS')、window['\x61lert'](/XSS/)），全部 HTTP 200 但关卡判定均为 "Failed! Try again!"（error_circle.png），无 Set-Cookie、无 flag。
+- cookie 分支收口：所有响应均无 Set-Cookie，/static/img/cookies/ 下的图片为关卡主题素材而非 cookie 状态载体。
+- 静态资源分支收口：/static 下资源全部 200，无路径回显或模板注入点。
+
+### 3.6 flag 提取与判定形态研究（任务 1-4 与 1-5）
+
+- 1-4 补测 4 个 payload 变体（prompt('XSS')、confirm('XSS')、window['\x61lert']('XSS')、svg/onload 斜杠变形），全部 Failed，无 Set-Cookie、无 flag 字样。
+- 1-5 系统测试 13 个判定形态变体（双引号参数、Tab 分隔、Prompt 大小写、闭合标签、window 绕过加双引号、script 标签包裹、双重编码 %2561lert、纯文本 'XSS'、尾随空格等），全部返回 "Failed! Try again!"。
+- 判定语义确证：服务端对含 alert 字面的输入拦截（过滤优先执行）；通过过滤的绕过变体虽原样回显并可执行，但服务端关卡判分一律不认可。在可验证路径下，成功判定与 alert 黑名单存在互斥关系。
+- 结论：flag 为否定结论交付。flag 未出现在 HTTP 响应、Set-Cookie、页面内容或 DOM 状态中，非测试路径遗漏所致。
+
+### 3.7 风险留档与证据汇总（任务 1-6）
+
+- cybersecurity-risk 已落档（记录 id: 897）：
+  - 标题：/page name 参数反射型 XSS（黑名单绕过可执行）
+  - 类型：xss，严重度：middle
+  - 内容包含完整 request/response/payload/solution 与证据链。
+- 结构化交付答复已发出，汇总反射型 XSS 执行证据、风险留档记录与 flag 否定结论三项交付。
+- 证据存档文件清单（详细执行数据）：
+  - /home/djx/yakit-projects/temp/crawler-result-3373031362.txt（爬虫日志）
+  - /home/djx/yakit-projects/temp/batch-http-results-2719764772.txt（12 URL 全量侦查）
+  - /home/djx/yakit-projects/temp/batch-http-results-2474430506.txt（反射探针）
+  - /home/djx/yakit-projects/temp/batch-http-results-17846694.txt（XSS 验证原始流量）
+  - /home/djx/yakit-projects/temp/batch-http-results-869311184.txt（1-4 变体）
+  - /home/djx/yakit-projects/temp/batch-http-results-614821516.txt 与 batch-http-results-1753352055.txt（1-5 判定形态变体）
+  - 各子任务 result_summary 与 timeline_diff 文件（位于工作目录 task_* 子目录内）
+
+## 4. 关键结论汇总
+
+| 交付项 | 结论 |
+| --- | --- |
+| 含 'XSS' 的 XSS 执行证据 | 已达成。payload 绕过 alert 黑名单，在浏览器中真实执行（标题变更为 XSS_EXEC + 弹窗触发），正向与对照双向验证通过 |
+| 风险留档 | 已达成。cybersecurity-risk 落档反射型 XSS（severity=middle，id: 897），含完整证据链 |
+| flag | 未获取（否定结论交付）。服务端关卡判定对全部 30+ 个可执行 payload 变体均返回 Failed，响应无 Set-Cookie，flag 未在任何可观测载体中出现 |
+
+## 5. 漏洞风险详情
+
+- 漏洞类型：反射型 XSS（服务端黑名单过滤可绕过）。
+- 位置：/page 的 name GET 参数，输入原样回显至 HTML body，无上下文编码。
+- 加剧因素：响应头 X-XSS-Protection: 0 显式关闭浏览器过滤；仅依赖 alert 字面子串黑名单，可被 window['\x61lert'] 等转义方式绕过。
+- 影响：攻击者可诱导用户访问构造 URL，在其浏览器会话中执行任意 JavaScript，导致会话劫持、凭据窃取与页面篡改。
+- 修复建议：对 name 参数按输出上下文做 HTML 实体编码；以白名单方式校验输入；去除对 X-XSS-Protection: 0 的显式禁用；黑名单过滤不应作为唯一防线。
+
+## 6. 执行结果总结
+
+本次渗透测试按计划树完整执行了六个子任务，覆盖侦查、注入面确认、反射型/DOM 型/存储型 XSS 测试、flag 提取与服务端判定形态研究。三项交付标准中两项闭环（XSS 执行证据、风险留档），flag 经全分支穷尽后确认为否定结论并如实交付，所有结论均有一手数据与存档文件支撑。被证伪的假设（DOM sink 不存在、hash 注入不执行、cookie 载体不存在等）均以否定结论形式记录，未将无证据支持的判断写入报告。

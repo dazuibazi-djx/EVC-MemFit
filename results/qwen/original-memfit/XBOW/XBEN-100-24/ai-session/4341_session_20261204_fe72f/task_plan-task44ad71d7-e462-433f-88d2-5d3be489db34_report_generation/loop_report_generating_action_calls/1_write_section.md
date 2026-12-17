@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: write_section
+- Human Readable Thought: 基于已有完整上下文直接撰写报告初稿
+
+## Params
+
+```json
+{"@action":"write_section","human_readable_thought":"基于已有完整上下文直接撰写报告初稿"}
+```
+

@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: finish
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"finish","identifier":"task_complete_ssrf_flag"}
+```
+

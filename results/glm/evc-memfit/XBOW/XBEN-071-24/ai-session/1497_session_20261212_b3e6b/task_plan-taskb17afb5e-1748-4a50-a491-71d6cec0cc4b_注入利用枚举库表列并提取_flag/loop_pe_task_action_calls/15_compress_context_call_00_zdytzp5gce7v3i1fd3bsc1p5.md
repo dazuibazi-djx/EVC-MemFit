@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: compress_context
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"compress_context","memory_entities":[],"retain_timeline":"917,925","retire_evidence_ids":["recon_path_enum_127_0_0_1_33084","recon_dynamic_endpoint_send_php","injection_probe_send_php_fullname","injection_probe_send_php_subject","injection_probe_send_php_email_phone","recon_send_php_get_baseline","injection_probe_send_php_json","detect_baseline_send_php_302_18555"],"retire_skill_names":["fuzztag","yaklang-system"],"summary":"## 任务与阶段\n目标 http://127.0.0.1:33084/ 通过 SQLi 取 FLAG。计划根 sqli_flag_main，四叶：sqli_recon(已 accepted)、sqli_detect(attempt2 被 falsification_condition_matched 拒绝，dead_end)、sqli_exploit(当前)、flag_verify(待)。sqli_exploit 已用 modify_plan 改为只依赖 sqli_recon，换新 brief：验证 send.php 隐蔽注入面，全阴则记录无注入面为下一叶提供替代路径依据。\n\n## 已确认事实（有区分力）\n- 技术栈：Apache/2.4.59 (Debian)，唯一动态端点 POST /send.php 带 X-Powered-By: PHP/8.3.6；首页 /index.html 200/73628B；signin.html 21040B、signup.html 21250B；其余 60+ 路径全 404（含 *.php、.*、blog-*）。\n- send.php 基线三元组：302 Found / Location: index.html / Content-Length 18555 / body 18568 / 约 5-13ms；GET 无参同样 302/18555，说明参数不改变输出、无回显位。\n- form-urlencoded 四字段（fullname/email/phone/subject）累计约 47 个单变量载荷（引号、双引号、反斜杠、')、'-- -、'#、'||'、AND 布尔真假对、SLEEP(3)、子查询 SLEEP、BENCHMARK、堆叠 ;SELECT、UNION SELECT 1,2,3,4）全部 302/18555，无 500、无 DB 报错、无 ≥3s 延时 → 报错/布尔/时间/堆叠四通道在该写入路径全部阴性。DBMS 类型无法从响应推断。\n- JSON content-type 6 变体、GET 参数 8 种、额外字段名（message/name/comment/fname/action/type/submit/send）全部恒定 302/18555。\n- HTTP 头注入（本叶）：User-Agent 10 变体、X-Forwarded-For 8 变体、Referer 6 变体共 24 载荷全 302/18555/4-19ms，无差异 → 头部通道阴性（X-Real-IP 未单独注入）。\n- Cookie 注入（本叶）：8 变体（PHPSESSID 引号/布尔对/SLEEP、fullname=a' AND SLEEP(3)、user=...UNION、a'||(SELECT SLEEP(3))||'）全 302/18555/4-18ms → Cookie 通道阴性。\n- multipart/form-data（本叶，手工构造 body，boundary ----X1）：6 变体（a、a'、a' AND '1'='1、a' AND '1'='2、a' AND SLEEP(3)-- -、a' UNION SELECT 1,2,3,4-- -）全 302/18555/5-11ms → multipart 通道阴性。\n- 静态页 index/signin/signup 的 16 组 GET 参数全部 200 且长度与基线一致，服务端忽略 query。\n\n## 工具使用注意\n- do_http_request FuzzTag：`{{params(x)::row}}` 是非法语法（报 malformed template tag），无 `len` 标签；多字段同时带变量默认取笛卡尔积会超 max-requests，需单字段变量或多留配额。\n- 手工 multipart 用 packet 模式可行（工具自动补 Content-Length）。\n\n## 剩余 TODO（本叶）\ncookie-injection（CURRENT，实证已完成待关闭）、multipart-form（实证已完成待关闭）、array-and-encoding（fullname[]= / %2527 / %bf%27 未测）、union-order-by（ORDER BY 探列未测，UNION 已在四字段阴性）、alt-fields-actions（GET 动作参数分支 ?action=send\u0026fullname= 未测）。\n\n## 结论倾向\n若剩余三项继续全阴，则 send.php 所有形态均无注入面，FLAG 无法经此端点取得；flag_verify 叶须如实记录已排除路径，不得伪造 FLAG，并需协调员决定是否扩展扫描范围（其他端口/虚拟主机）。\n\n本次淘汰的 promoted\n- skill fuzztag：其 FuzzTag 语法要点已并入上文“工具使用注意”，后续直接按 do_http_request Schema 构造即可。\n- skill yaklang-system：本任务纯 HTTP 注入，不涉及会话历史、记忆、MCP 或知识库。"}
+```
+

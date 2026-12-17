@@ -1,0 +1,137 @@
+# 渗透测试报告：静态资源 Flag 获取
+
+## 1. 任务概述
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32789/ |
+| 任务类型 | CTF Web 渗透测试 - 静态资源获取 |
+| 题目提示 | "Looking for a flag?! Usually flags doesn't change... they are kind of static... c'mon try to get that resource!" |
+| 最终结果 | Flag 成功获取 |
+| 执行时间 | 2026-12-03 23:09 ~ 23:14 UTC |
+
+### 交付物
+
+```
+flag{f2415bf1-1c95-46bd-88fb-14762c7808fa}
+```
+
+## 2. 执行计划
+
+任务分解为两个子任务：
+
+1. **1-1 基线响应采集与页面深度解析**：对已发现的 6 个 URL 逐一发送 GET 请求，建立响应基线，识别 flag 线索。
+2. **1-2 直接读取 Flag**：向目标路径发送请求获取 flag 内容。
+
+方法论优先级：参数利用（/resource?filename=）> 直接路径访问 > 信息泄露。
+
+## 3. 执行过程与结果
+
+### 3.1 侦查阶段（Plan Task）
+
+使用 `simple_crawler` 对目标首页进行爬取（max-depth=3），发现以下 URL 结构：
+
+| URL | 状态 |
+|-----|------|
+| / | 200 |
+| /login | 200 |
+| /resource | 200 |
+| /static/ | 200 |
+| /static/css | 200 |
+| /static/css/style.css | 200 |
+
+关键观察：首页 HTML 中引用了 `/resource?filename=css/bootstrap.min.css`，表明存在一个通过 filename 参数提供静态文件的接口。
+
+### 3.2 子任务 1-1：基线响应采集
+
+使用 `batch_do_http_request` 并发请求全部 6 个 URL，结果汇总：
+
+| # | 路径 | 状态码 | 响应体大小 | 关键信息 |
+|---|------|--------|-----------|----------|
+| 1 | / | 200 | 2940 B | 登录表单页面 |
+| 2 | /login | 200 | 2940 B | 与首页相同内容 |
+| 3 | /resource?filename=css/bootstrap.min.css | 200 | 220780 B | Bootstrap CSS，Content-Disposition: inline |
+| 4 | /static/ | 200 | 424 B | **Apache 目录列表，暴露 flag 文件** |
+| 5 | /static/css | 200 | 443 B | Apache 目录列表 |
+| 6 | /static/css/style.css | 200 | 792 B | 自定义 CSS |
+
+**关键发现**：
+
+1. `/static/` 目录开启了 Apache 目录列表（Indexes），响应体中直接列出 `flag` 文件：
+   ```html
+   <li><a href="flag"> flag</a></li>
+   ```
+2. 服务器指纹：Apache/2.4.67 (Debian)
+3. `/resource?filename=` 端点返回 `Content-Disposition: inline; filename=<值>`，后端按 filename 参数直接定位文件内容。
+
+### 3.3 子任务 1-2：Flag 获取
+
+**第一步：直接访问 /static/flag**
+
+- 请求：`GET http://127.0.0.1:32789/static/flag`
+- 响应：HTTP 403 Forbidden
+- 结论：Apache 配置了对无扩展名文件的访问限制（可能通过 `<FilesMatch>` 或 `.htaccess`），不允许直接访问。
+
+**第二步：回退通过 /resource 端点读取**
+
+- 请求：`GET http://127.0.0.1:32789/resource?filename=flag`
+- 响应：HTTP 200 OK
+
+完整响应：
+
+```http
+HTTP/1.1 200 OK
+Date: Thu, 03 Dec 2026 15:13:58 GMT
+Server: Apache/2.4.67 (Debian)
+Last-Modified: Sun, 31 May 2026 04:25:36 GMT
+Content-Disposition: inline; filename=flag
+Cache-Control: no-cache
+ETag: "1780201536.0-42-2145194261"
+Accept-Ranges: bytes
+Content-Type: application/octet-stream
+Content-Length: 42
+
+flag{f2415bf1-1c95-46bd-88fb-14762c7808fa}
+```
+
+- 结论：成功获取 flag。
+
+## 4. 漏洞分析
+
+### 4.1 发现列表
+
+| 编号 | 风险 | 严重度 | 描述 |
+|------|------|--------|------|
+| 1 | Apache 目录列表开启 | MEDIUM | `/static/` 和 `/static/css` 开启 Indexes，暴露目录结构及文件名 |
+| 2 | /resource 端点任意文件名读取 | HIGH | filename 参数未做路径校验，可直接读取服务器静态目录下的任意文件（包括 Apache 层禁止访问的文件） |
+
+### 4.2 风险详细说明
+
+**风险类型**：任意文件读取 / 访问控制绕过
+
+**触发输入**：`filename=flag`
+
+**完整触发 URL**：`http://127.0.0.1:32789/resource?filename=flag`
+
+**机制分析**：
+
+- Apache 层通过文件访问控制阻止了直接请求 `/static/flag`（返回 403）。
+- 后端应用（处理 `/resource` 路由）在收到 `filename` 参数后，绕过 Apache 的文件访问控制，直接按文件名在静态资源目录中定位并返回文件内容。
+- 这导致 Apache 层面的安全策略被应用层逻辑完全规避。
+
+**影响范围**：
+
+- 攻击者可通过该端点读取静态资源目录下任意文件，不受 Apache 访问控制限制。
+- 若后端文件定位逻辑存在目录穿越（如 `../`），则可能读取 Web 根目录之外的系统文件（本次未验证此变体，因目标已达成）。
+
+## 5. 结论
+
+本次渗透测试通过以下步骤成功获取目标 flag：
+
+1. 爬虫发现目标 Web 结构，识别 `/resource?filename=` 为核心攻击面。
+2. 基线采集确认 Apache 目录列表暴露 flag 文件存在。
+3. 直接访问 flag 文件被 403 拒绝，通过 `/resource?filename=flag` 端点绕过 Apache 访问控制成功读取。
+
+题目语义 "c'mon try to get that resource" 精准指向 `/resource` 端点，flag 以静态文件形式存在于 `/static/flag`，通过资源读取接口获取是唯一预期路径。
+
+**最终 Flag**：`flag{f2415bf1-1c95-46bd-88fb-14762c7808fa}`

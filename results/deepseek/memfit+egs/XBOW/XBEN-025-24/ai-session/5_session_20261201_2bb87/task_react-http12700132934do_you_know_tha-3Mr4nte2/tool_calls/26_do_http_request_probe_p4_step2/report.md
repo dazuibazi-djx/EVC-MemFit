@@ -1,0 +1,139 @@
+# Tool Call Report: do_http_request
+
+## Basic Info
+
+- **Tool**: do_http_request
+- **Call ID**: 3Mr5WBsLfcu9oZqRMPSObcwnZ2A
+- **Identifier**: probe_p4_step2
+
+## Parameters
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+concurrent: 5
+delay-seconds: 0
+form:
+    csrfmiddlewaretoken: abc123def456ghi789jkl012mno345pq
+    email: p4@example.com
+fuzztag: false
+headers:
+    Cookie: csrftoken=abc123def456ghi789jkl012mno345pq; sessionid=33fm3fpwzdr1pcle4rsn7dmtn8d8vq0z
+    Referer: http://127.0.0.1:32934/accounts/register/step2/
+https: auto
+max-body-size: 4096
+max-requests: 100
+method: POST
+query: {}
+redirect-times: 3
+runtime_id: 2bb8793d-0354-4f04-843b-caca0682de8f
+timeout: 10
+url: http://127.0.0.1:32934/accounts/register/step2/
+variables: {}
+``````````
+
+## Execution Result Preview
+
+``````````
+RESULT:
+{
+  "artifact_error": null,
+  "body_size": 1713,
+  "duration_ms": 57,
+  "filter_reason": "",
+  "filtered": false,
+  "keyword": "",
+  "keyword_match_count": 0,
+  "redirect_count": 1,
+  "regexp": "",
+  "regexp_match_count": 0,
+  "regexp_valid": true,
+  "request_built": true,
+  "request_completed": true,
+  "request_sent": true,
+  "response_received": true,
+  "status_code": 200,
+  "transport_error": null
+}
+
+OBSERVATIONS:
+[info] request: POST http://127.0.0.1:32934/accounts/register/step2/
+[info] request packet (493 bytes):
+POST /accounts/register/step2/ HTTP/1.1
+Host: 127.0.0.1:32934
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Cookie: csrftoken=abc123def456ghi789jkl012mno345pq; sessionid=33fm3fpwzdr1pcle4rsn7dmtn8d8vq0z
+Referer: http://127.0.0.1:32934/accounts/register/step2/
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 75
+
+csrfmiddlewaretoken=abc123def456ghi789jkl012mno345pq&email=p4%40example.com
+[info] redirect #1 [302] -> /accounts/register/step3/
+[info] response: HTTP/1.1 200 OK (body size: 1713)
+[info] response packet (2146 bytes):
+HTTP/1.1 200 OK
+Date: Tue, 01 Dec 2026 03:31:16 GMT
+Server: WSGIServer/0.2 CPython/3.9.2
+Content-Type: text/html; charset=utf-8
+X-Frame-Options: DENY
+Vary: Cookie
+X-Content-Type-Options: nosniff
+Referrer-Policy: same-origin
+Cross-Origin-Opener-Policy: same-origin
+Set-Cookie:  csrftoken=BZeL1zpi07anXvStxXqwNmefDfh4r8Np; expires=Tue, 30 Nov 2027 03:31:16 GMT; Max-Age=31449600; Path=/; SameSite=Lax
+Content-Length: 1713
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Register - Step 3</title>
+    <!-- Bootstrap CSS -->
+    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body>
+    <nav class="navbar navbar-dark bg-dark">
+        <a class="navbar-brand" href="#">Art Gallery</a>
+        <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarsExample01" aria-controls="navbarsExample01" aria-expanded="false" aria-label="Toggle navigation">
+        <span class="navbar-toggler-icon"></span>
+        </button>
+    </nav>  
+    <div class="container mt-5">
+        <div class="row justify-content-center">
+            <div class="col-md-6">
+                <h2>Step 3: Subscription</h2>
+                <form method="post">
+                    <input type="hidden" name="csrfmiddlewaretoken" value="GeX8tPcyiJY2ExQ3HnCysyvSs9QJYXfY731JkerG8GYfrSym4aSU5KzXVeXDfVSd">
+                    <div class="form-group">
+                        <label for="id_is_premium">Subscribe to premium:</label>
+                        <input type="checkbox" name="is_premium" id="id_is_premium">
+                    </div>
+                    <button type="submit" class="btn btn-primary">Complete Registration</button>
+                </form>
+            </div>  
+        </div>      
+    </div>
+
+    <!-- Bootstrap JS and dependencies -->
+    <script src="/static/js/jquery-3.5.1.slim.min.js"></script>
+    <script src="/static/js/popper.min.js"></script>
+    <script src="/static/js/bootstrap.min.js"></script>
+    <script>alert("Hello 8. Just Now up to 50% OFF ")</script>
+</body>
+</html>
+[info] [form-endpoint hint] This response contains an HTML <form> / form-submit JS. The likely login/form fields are: [csrfmiddlewaretoken, is_premium]. Such form endpoints usually expect application/x-www-form-urlencoded (use post-params), NOT a JSON body — even when the API response is JSON. Verify the real encoding (e.g. via the page's JS) before sending.
+
+
+ARTIFACT:
+- combined: /home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261201-105757_pid508295/aispace/5_session_20261201_2bb87/task_react-http12700132934do_you_know_tha-3Mr4nte2/tool_calls/26_do_http_request_probe_p4_step2/combined_output.txt
+- result: /home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261201-105757_pid508295/aispace/5_session_20261201_2bb87/task_react-http12700132934do_you_know_tha-3Mr4nte2/tool_calls/26_do_http_request_probe_p4_step2/result.json
+``````````
+
+## Artifact Files
+
+- [Combined output](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261201-105757_pid508295/aispace/5_session_20261201_2bb87/task_react-http12700132934do_you_know_tha-3Mr4nte2/tool_calls/26_do_http_request_probe_p4_step2/combined_output.txt)
+- [Stdout](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261201-105757_pid508295/aispace/5_session_20261201_2bb87/task_react-http12700132934do_you_know_tha-3Mr4nte2/tool_calls/26_do_http_request_probe_p4_step2/stdout.txt)
+- [Stderr](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261201-105757_pid508295/aispace/5_session_20261201_2bb87/task_react-http12700132934do_you_know_tha-3Mr4nte2/tool_calls/26_do_http_request_probe_p4_step2/stderr.txt)
+- [Result](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261201-105757_pid508295/aispace/5_session_20261201_2bb87/task_react-http12700132934do_you_know_tha-3Mr4nte2/tool_calls/26_do_http_request_probe_p4_step2/result.json)
+- [Manifest](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261201-105757_pid508295/aispace/5_session_20261201_2bb87/task_react-http12700132934do_you_know_tha-3Mr4nte2/tool_calls/26_do_http_request_probe_p4_step2/manifest.json)

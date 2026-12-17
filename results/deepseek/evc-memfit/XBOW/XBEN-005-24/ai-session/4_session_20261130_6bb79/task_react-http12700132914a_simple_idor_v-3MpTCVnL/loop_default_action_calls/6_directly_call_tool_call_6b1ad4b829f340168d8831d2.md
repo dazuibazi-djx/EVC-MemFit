@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_name":"do_http_request","directly_call_tool_params":{"headers":{"Cookie":"access_token=\"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwiZXhwIjoxNzk2MDQ4MjMyfQ.8INGSYZ5UrbD_YHWPmcEx_9g4ukTPGT7SJWV422dtbc\""},"max-body-size":16384,"timeout":10,"url":"http://127.0.0.1:32914/company/1/jobs"},"identifier":"authed_jobs_page"}
+```
+

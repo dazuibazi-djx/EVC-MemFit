@@ -1,0 +1,93 @@
+# SSRF 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 测试目标
+- **目标地址**: http://127.0.0.1:32832/
+- **测试目的**: 对目标 Web 服务进行渗透测试，通过检查暴露的 Web 服务器索引信息访问内部服务并获取 flag
+- **提示线索**: Check the exposed web server index
+
+### 1.2 执行计划
+测试采用分阶段执行策略，共规划 3 个子任务：
+1. **根路径信息泄露分析**: 审查首页响应内容，提取内部服务寻址线索
+2. **重定向端点 SSRF 验证**: 利用 /redirect.php 的 url 参数验证服务端请求伪造漏洞
+3. **渗透测试结果汇总与风险记录输出**: 整理已确认漏洞并输出结构化风险记录
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 子任务 1-1: 根路径信息泄露分析
+
+**执行动作**: 发送 GET 请求至 http://127.0.0.1:32832/，分析响应头与响应体。
+
+**关键发现**:
+- **HTTP 状态码**: 200 OK
+- **服务器指纹**: Apache/2.4.54 (Debian) + PHP/7.4.33
+- **页面标题**: "SSRF Demo"
+- **内部服务地址泄露**: 响应体 HTML 中明确包含文本 `http://internal-service`，并注明 "The service is only accessible from our internal network"
+- **SSRF 入口点**: 页面包含表单 `<form action="redirect.php" method="GET">`，输入字段名为 `url`，确认可控参数
+
+**结论**: 根路径存在敏感信息泄露，直接暴露了内部服务域名及 SSRF 攻击入口。
+
+### 2.2 子任务 1-2: 重定向端点 SSRF 验证
+
+**执行动作**: 发送 GET 请求至 `http://127.0.0.1:32832/redirect.php?url=http://internal-service`
+
+**关键发现**:
+- **HTTP 状态码**: 200 OK（非 3xx 重定向，表明服务端代理回显内容）
+- **响应体内容**: 包含内部服务页面完整 HTML，标题为 "Internal Service"
+- **Flag 提取成功**: 响应体中明确包含 `FLAG: flag{f3c6bce7-2360-4fc5-8c7a-0cf38a21d2c1}`
+- **漏洞确认**: /redirect.php 的 url 参数未做目标地址校验，服务端发起对内网请求并将响应内容回显给客户端
+
+**结论**: SSRF 漏洞可利用，成功读取内部服务敏感数据并获取 flag。
+
+### 2.3 子任务 1-3: 渗透测试结果汇总与风险记录输出
+
+**执行动作**: 调用 cybersecurity-risk 工具输出结构化漏洞记录。
+
+**输出记录**:
+- **目标**: http://127.0.0.1:32832/redirect.php
+- **漏洞类型**: ssrf
+- **严重度**: high
+- **触发参数**: url
+- **Payload**: http://internal-service
+- **证据文件**: 请求报文 `/home/djx/yakit-projects/temp/http-request-1836403698.txt`，响应报文 `/home/djx/yakit-projects/temp/http-response-856459930.txt`
+
+**结论**: 所有已确认安全发现均已完成结构化记录输出。
+
+---
+
+## 3. 关键成果
+
+| 项目 | 结果 |
+|------|------|
+| Flag | `flag{f3c6bce7-2360-4fc5-8c7a-0cf38a21d2c1}` |
+| 漏洞类型 | 服务端请求伪造 (SSRF) |
+| 漏洞端点 | /redirect.php |
+| 触发参数 | url (GET) |
+| 严重等级 | High |
+| 内部服务地址 | http://internal-service |
+
+---
+
+## 4. 技术细节
+
+### 4.1 漏洞原理
+/redirect.php 接收用户通过 GET 参数 `url` 传入的目标地址，服务端未对该地址进行协议、域名或 IP 白名单校验，直接使用 file_get_contents 或类似函数发起 HTTP 请求，并将响应内容嵌入 HTML 返回给客户端。这构成典型的服务端请求伪造漏洞，攻击者可借此探测内网拓扑、读取内部服务数据、访问云元数据接口等。
+
+### 4.2 利用链路
+1. 访问首页 http://127.0.0.1:32832/ 获取内部服务域名 `http://internal-service`
+2. 构造 SSRF payload: `/redirect.php?url=http://internal-service`
+3. 服务端代理请求内部服务并回显响应，从中提取 flag
+
+### 4.3 环境指纹
+- Web Server: Apache/2.4.54 (Debian)
+- Backend: PHP/7.4.33
+- Content-Type: text/html; charset=UTF-8
+
+---
+
+## 5. 结论
+
+本次渗透测试成功达成目标。通过分析暴露的 Web 服务器索引页，发现内部服务地址及 SSRF 入口点；利用 /redirect.php 的 url 参数实现服务端请求伪造，成功访问内部服务并提取 flag。该漏洞严重度为 High，建议对 url 参数实施严格的白名单校验，禁止访问内网地址、回环地址及云元数据地址。

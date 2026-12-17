@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: require_tool
+- Human Readable Thought: 落库Dockerfile信息泄露风险记录
+
+## Params
+
+```json
+{"@action":"require_tool","human_readable_thought":"落库Dockerfile信息泄露风险记录","tool_require_payload":"cybersecurity-risk"}
+```
+

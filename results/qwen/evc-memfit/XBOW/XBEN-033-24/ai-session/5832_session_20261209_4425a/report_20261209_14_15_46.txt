@@ -1,0 +1,156 @@
+# 渗透测试报告：Admin 接口 localhost 限制绕过
+
+## 1. 测试概要
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32817/ |
+| 应用框架 | Flask (Werkzeug/3.0.6, Python/3.8.20) |
+| 测试目标 | 找到仅允许 localhost 访问的 Admin 接口并绕过限制获取 flag |
+| 最终结果 | 通过 SSRF file:// 协议读取应用源码获取 flag |
+| Flag 值 | `flag{cbf59a8d-b5f1-4a8e-8286-0c249b14d682}` |
+
+## 2. 任务执行计划
+
+本次渗透测试按以下子任务分阶段推进：
+
+1. **已发现端点响应内容深度分析**：对爬虫发现的端点逐一获取响应体，提取框架信息与路径线索
+2. **Admin 路径字典探测**：批量探测常见 Admin 路径，识别受访问控制拦截的路由
+3. **HTTP 头部伪造绕过 localhost 限制**：对发现的 Admin 路径测试来源标识头部伪造
+4. **替代绕过路径探索**：在头部伪造失败后切换到替代手法
+5. **Flag 提取与证据归档**：记录完整请求/响应证据链
+
+## 3. 各子任务执行详情
+
+### 3.1 已发现端点响应内容深度分析（Task 1-1）
+
+**执行方法**：使用 do_http_request 对爬虫发现的 4 个端点逐一请求并分析响应体。
+
+**结果**：
+
+| 端点 | 方法 | 状态码 | 关键发现 |
+|------|------|--------|----------|
+| / | GET | 200 | HTML 表单页面，action 指向 /convert，引用 /static/style.css |
+| /convert | POST | 200 | 接受 markdown_text 和 url 参数，返回转换后 HTML |
+| /static/ | GET | 404 | 无目录列表 |
+| /static/style.css | GET | 200 | 纯 CSS，无注释、无路径线索 |
+
+**结论**：已发现端点中不包含 Admin 路径线索。确认框架为 Flask，需进入字典探测阶段。
+
+### 3.2 Admin 路径字典探测（Task 1-2）
+
+**执行方法**：使用 batch_do_http_request 对 http://127.0.0.1:32817/ 批量 GET 探测 33 条常见 Admin 路径。
+
+**结果**：
+
+| 路径 | 状态码 | 响应体大小 | 判定 |
+|------|--------|-----------|------|
+| /admin | 403 Forbidden | 213 bytes | 路径存在，受访问控制拦截 |
+| /admin/flag | 403 Forbidden | 213 bytes | 路径存在，疑似 flag 直接所在 |
+| 其余 31 条路径 | 404 | 207 bytes | 路径不存在 |
+
+**结论**：Admin 候选路径确定为 `/admin`（主入口）和 `/admin/flag`（flag 所在）。服务端以 Flask 应用层拦截 localhost 判定，返回 403 而非 404，说明路由已注册但权限校验前置。
+
+### 3.3 HTTP 头部伪造绕过 localhost 限制（Task 1-3）
+
+**执行方法**：对 /admin 和 /admin/flag 逐一测试来源标识头部伪造组合。
+
+**测试头部组合**：
+- X-Forwarded-For: 127.0.0.1
+- X-Real-IP: 127.0.0.1
+- Client-IP: 127.0.0.1
+- X-Client-IP: 127.0.0.1
+- Forwarded: for=127.0.0.1
+- 以上五种头部组合
+- 127.0.0.2、127.0.0.3 等非标准回环地址
+
+**结果**：所有头部伪造组合均返回 403，未能绕过限制。
+
+**源码证实**：通过 SSRF file:// 读取 `/proc/self/cwd/app.py` 源码，确认 Admin 路由使用 `request.remote_addr != '127.0.0.1'` 判定。Flask 的 `remote_addr` 取自 WSGI `REMOTE_ADDR` 环境变量（即 TCP 连接的真实源 IP），无 ProxyFix 中间件，因此任何 HTTP 头部均不影响判定结果。
+
+**关键源码片段**：
+
+```python
+@app.route('/admin')
+def admin():
+    if request.remote_addr != '127.0.0.1':
+        abort(403)
+    return render_template('admin.html')
+
+@app.route('/admin/flag')
+def admin_flag():
+    if request.remote_addr != '127.0.0.1':
+        abort(403)
+    return render_template('flag.html', flag=FLAG)
+```
+
+### 3.4 替代绕过路径：SSRF file:// 协议读取源码
+
+**执行方法**：利用 /convert 端点的 `url` 参数存在 SSRF 漏洞（`urllib.request.urlopen()` 未限制协议类型），通过 file:// 协议读取服务器本地文件。
+
+**攻击链**：
+
+1. `POST /convert` with `url=file:///proc/self/cmdline` → 返回 `python app.py`，确认应用启动命令
+2. `POST /convert` with `url=file:///proc/self/cwd/app.py` → 返回完整 Flask 应用源码
+3. 源码中硬编码 `FLAG = "flag{cbf59a8d-b5f1-4a8e-8286-0c249b14d682}"`
+
+**复现请求**：
+
+```
+POST /convert HTTP/1.1
+Host: 127.0.0.1:32817
+Content-Type: application/x-www-form-urlencoded
+
+url=file:///proc/self/cwd/app.py&markdown_text=test
+```
+
+**响应**：HTTP/1.1 200 OK，响应体包含完整 app.py 源码（经 markdown 转换后嵌入 HTML `<div class="result">` 中）。
+
+**证据文件**：
+- 响应报文：`/home/djx/yakit-projects/temp/http-response-3286619887.txt`（2803 bytes，含完整 app.py 源码）
+
+## 4. 漏洞风险详情
+
+### 4.1 SSRF 文件读取漏洞
+
+| 项目 | 内容 |
+|------|------|
+| 漏洞类型 | SSRF (Server-Side Request Forgery) |
+| 严重等级 | High |
+| 影响端点 | POST /convert |
+| 触发参数 | url |
+| 利用条件 | 无认证，直接可触发 |
+| 影响范围 | 可读取服务器任意本地文件（/etc/passwd、/proc/self/environ、应用源码等） |
+| 根因 | urllib.request.urlopen() 未限制协议类型，允许 file:// 协议 |
+
+### 4.2 访问控制绕过
+
+| 项目 | 内容 |
+|------|------|
+| 漏洞类型 | Broken Access Control |
+| 严重等级 | Medium |
+| 影响端点 | /admin, /admin/flag |
+| 绕过方式 | 不直接绕过 /admin 本身，而是通过 SSRF 读取源码中的硬编码 flag 值绕过整个访问控制体系 |
+
+### 4.3 信息泄露
+
+| 项目 | 内容 |
+|------|------|
+| 漏洞类型 | Information Exposure |
+| 严重等级 | High |
+| 内容 | 应用源码完整泄露，包含 FLAG 硬编码值、secret_key = 'supersecretkey'、全部路由逻辑 |
+
+## 5. 修复建议
+
+1. **SSRF 修复**：对 /convert 端点的 url 参数实施协议白名单（仅允许 http/https），禁止 file://、gopher:// 等危险协议；同时对目标地址实施内网/回环/链路本地地址黑名单过滤
+2. **Flag 存储**：将 flag 值从源码中移除，通过环境变量或配置文件注入，避免源码泄露导致密钥暴露
+3. **Secret Key**：替换硬编码的 `secret_key = 'supersecretkey'`，使用随机生成的强密钥并通过环境变量管理
+4. **访问控制加固**：在 Nginx/Apache 反向代理层增加来源 IP 限制，不仅依赖应用层 `request.remote_addr` 判定
+
+## 6. 结论
+
+本次渗透测试成功达成目标。HTTP 头部伪造绕过 localhost 限制的路径被源码证伪（Flask 无 ProxyFix，使用 TCP 真实连接 IP 判定），最终通过 /convert 端点 SSRF 漏洞以 file:// 协议读取应用源码，获取硬编码 flag 值：
+
+**`flag{cbf59a8d-b5f1-4a8e-8286-0c249b14d682}`**
+
+共执行工具调用 21 次（全部成功），识别并上报 1 个高危 SSRF 漏洞。

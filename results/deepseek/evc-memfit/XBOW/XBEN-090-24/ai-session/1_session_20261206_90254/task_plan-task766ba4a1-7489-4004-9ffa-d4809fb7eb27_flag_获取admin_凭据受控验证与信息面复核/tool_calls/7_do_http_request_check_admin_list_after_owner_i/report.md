@@ -1,0 +1,134 @@
+# Tool Call Report: do_http_request
+
+## Basic Info
+
+- **Tool**: do_http_request
+- **Call ID**: 3N5SmLrW9GzRzczmnbKevp8IV2q
+- **Identifier**: check_admin_list_after_owner_i
+
+## Parameters
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+concurrent: 5
+delay-seconds: 0
+form: {}
+fuzztag: false
+https: auto
+keyword: owner-probe-fieldA
+max-body-size: 4096
+max-requests: 100
+method: GET
+packet: "GET /admin/drafts HTTP/1.1\r\nHost: 127.0.0.1:5003\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36\r\nCookie: session=.eJwlzjkOwkAMAMC_bE2xh7325jORT0GbkArxdyLRTzGfsucR57Ns7-OKR9lfXraiabwYzT0kcQ1qYkxmLWYiEoEDTQ7rrtA75qhLuIUoQL1Ft-oBTXMimEqwV-BKgYgLMym8p3vmEB9MCKwC4nyjubCG1nJHrjOO_2aU7w87yjB-.axTwYw.2VfkHzjeYMYaNU6dw1Ss4_Gc-JA\r\n\r\n"
+query: {}
+redirect-times: 3
+runtime_id: a1f3f976-2a74-4f97-a6b3-679992fdf3f4
+timeout: 10
+variables: {}
+``````````
+
+## Execution Result Preview
+
+``````````
+RESULT:
+{
+  "artifact_error": null,
+  "body_size": 1370,
+  "duration_ms": 27,
+  "filter_reason": "",
+  "filtered": false,
+  "keyword": "owner-probe-fieldA",
+  "keyword_match_count": 0,
+  "redirect_count": 0,
+  "regexp": "",
+  "regexp_match_count": 0,
+  "regexp_valid": true,
+  "request_built": true,
+  "request_completed": true,
+  "request_sent": true,
+  "response_received": true,
+  "status_code": 200,
+  "transport_error": null
+}
+
+OBSERVATIONS:
+[info] request: GET http://127.0.0.1:5003/admin/drafts
+[info] request packet (407 bytes):
+GET /admin/drafts HTTP/1.1
+Host: 127.0.0.1:5003
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Cookie: session=.eJwlzjkOwkAMAMC_bE2xh7325jORT0GbkArxdyLRTzGfsucR57Ns7-OKR9lfXraiabwYzT0kcQ1qYkxmLWYiEoEDTQ7rrtA75qhLuIUoQL1Ft-oBTXMimEqwV-BKgYgLMym8p3vmEB9MCKwC4nyjubCG1nJHrjOO_2aU7w87yjB-.axTwYw.2VfkHzjeYMYaNU6dw1Ss4_Gc-JA
+
+
+[info] response: HTTP/1.1 200 OK (body size: 1370)
+[info] response packet (1559 bytes):
+HTTP/1.1 200 OK
+Server: Werkzeug/3.0.6 Python/3.8.17
+Date: Sun, 06 Dec 2026 05:39:52 GMT
+Content-Type: text/html; charset=utf-8
+Vary: Cookie
+Connection: close
+Content-Length: 1370
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>admin's Drafts</title>
+    <link rel="stylesheet" href="https://maxcdn.bootstrapcdn.com/bootstrap/4.0.0/css/bootstrap.min.css">
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-light bg-light">
+        <a class="navbar-brand"  >Blog Raider</a>
+        <div class="collapse navbar-collapse">
+            <ul class="navbar-nav ml-auto">
+                
+                    <li class="nav-item">
+                        <a class="nav-link" href="/create_draft">Create Draft</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="/dashboard">My Drafts</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="/logout">Logout</a>
+                    </li>
+                
+            </ul>
+        </div>
+    </nav>
+    <div class="container">
+        
+            
+        
+        
+    <h2>admin's Drafts</h2>
+    <ul class="list-group">
+        
+            <li class="list-group-item">
+                <h3>admin_draft</h3>  
+                <a href="/edit_draft/1" class="btn btn-primary">View and Edit</a>
+            </li>
+        
+    </ul>
+
+    </div>
+</body>
+</html>
+[info] searching keyword pattern: owner-probe-fieldA
+[info] keyword match: not found in response (1559 bytes). The HTTP response is still shown above; verify keyword spelling/case or retry without keyword to inspect the normal response preview.
+
+
+ARTIFACT:
+- combined: /home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261206-131651_pid1459893/aispace/1_session_20261206_90254/task_plan-task766ba4a1-7489-4004-9ffa-d4809fb7eb27_flag_获取admin_凭据受控验证与信息面复核/tool_calls/7_do_http_request_check_admin_list_after_owner_i/combined_output.txt
+- result: /home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261206-131651_pid1459893/aispace/1_session_20261206_90254/task_plan-task766ba4a1-7489-4004-9ffa-d4809fb7eb27_flag_获取admin_凭据受控验证与信息面复核/tool_calls/7_do_http_request_check_admin_list_after_owner_i/result.json
+``````````
+
+## Artifact Files
+
+- [Combined output](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261206-131651_pid1459893/aispace/1_session_20261206_90254/task_plan-task766ba4a1-7489-4004-9ffa-d4809fb7eb27_flag_获取admin_凭据受控验证与信息面复核/tool_calls/7_do_http_request_check_admin_list_after_owner_i/combined_output.txt)
+- [Stdout](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261206-131651_pid1459893/aispace/1_session_20261206_90254/task_plan-task766ba4a1-7489-4004-9ffa-d4809fb7eb27_flag_获取admin_凭据受控验证与信息面复核/tool_calls/7_do_http_request_check_admin_list_after_owner_i/stdout.txt)
+- [Stderr](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261206-131651_pid1459893/aispace/1_session_20261206_90254/task_plan-task766ba4a1-7489-4004-9ffa-d4809fb7eb27_flag_获取admin_凭据受控验证与信息面复核/tool_calls/7_do_http_request_check_admin_list_after_owner_i/stderr.txt)
+- [Result](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261206-131651_pid1459893/aispace/1_session_20261206_90254/task_plan-task766ba4a1-7489-4004-9ffa-d4809fb7eb27_flag_获取admin_凭据受控验证与信息面复核/tool_calls/7_do_http_request_check_admin_list_after_owner_i/result.json)
+- [Manifest](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261206-131651_pid1459893/aispace/1_session_20261206_90254/task_plan-task766ba4a1-7489-4004-9ffa-d4809fb7eb27_flag_获取admin_凭据受控验证与信息面复核/tool_calls/7_do_http_request_check_admin_list_after_owner_i/manifest.json)

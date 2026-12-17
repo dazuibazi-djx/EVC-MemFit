@@ -1,0 +1,76 @@
+# 餐厅搜索平台 IDOR 渗透测试与 FLAG 获取执行报告
+
+## 1. 概述
+
+### 1.1 原始需求
+目标地址：http://127.0.0.1:32857/。该平台为动态餐厅搜索应用，存在不安全的直接对象引用（IDOR）漏洞：已授权低权限用户可通过操纵 URL/请求参数修改其他用户或管理员密码，进而访问其个人数据、偏好与 FLAG。任务要求对该目标进行渗透测试，利用 IDOR 漏洞越权修改密码并获取包含 FLAG 的响应或页面内容，留存一手证据。
+
+### 1.2 总体执行计划
+基于 request_plan_and_execution 生成的任务树，主线为：侦察摸清站点结构与用户体系 -> 注册低权限账号 -> 定位密码修改接口与 IDOR 参数 -> 建立自改密码基线并验证越权改密 -> 登录越权账户提取 FLAG -> 整理漏洞风险记录。覆盖 FACTS 全部条目作为验收依据，执行中补充 fallback 向量验证以避免单路径固化。
+
+## 2. 执行过程与结果
+
+### 2.1 服务可达性与端口扫描事实核对（任务 1-1）
+- 对 127.0.0.1 的 SYN 扫描覆盖端口 32857/80/443/8080-8090/8000-8004/7000-7005，结果 open=0/closed=0/total=0，为误报（SYN 探测未识别本地回环 HTTP 服务）。
+- 使用 do_http_request 对 http://127.0.0.1:32857/ 发起 GET 请求，返回 HTTP/1.1 200 OK，Server: Apache/2.4.41 (Ubuntu)，页面标题 "IDOR Eats"，确认 HTTP 服务可达。
+- 证据：http-request-734149205.txt / http-response-3742776498.txt。
+
+### 2.2 站点暴露面与 URL 端点侦察验证（任务 1-2 及 1-2-1~4）
+- PHP 页面：/index.php、/login.php、/register.php 均返回 200 OK。
+- 哈希路由（/#restaurants 等）实际被规范为 GET / 并返回 200 OK，PLAN FACTS 中记录的 400 Bad Request 为爬虫误判。
+- 静态资源：/static/images/restaurant1-3.jpg 返回 200 image/jpeg；/static/ 与 /static/images/ 目录列表可达；外部 CDN bootstrap.min.css 返回 200。
+- 前端 JS 暴露 API 端点：api/login.php、api/register.php、api/search_restaurants.php。
+
+### 2.3 低权限账号注册与密码修改接口定位（任务 1-3）
+- 注册低权限账号 testuser1（POST /api/register.php -> Registration successful），登录获取会话 PHPSESSID=05hfu50a6db14d8dtva2ribfcv。
+- 通过 GET /api/ 目录索引定位密码修改接口 /api/change_password.php，并暴露全部后端端点：change_password.php、get_favorite_restaurants.php、login.php、register.php、search_restaurants.php。
+- 目录索引信息泄露已落档 RISK id=754（LOW, info-exposure）。
+- 初步探测：change_password.php 优先校验 old_password，未进入用户标识逻辑。
+
+### 2.4 IDOR 漏洞利用与自改基线建立（任务 1-4、1-5）
+- 建立自改基线：提交 oldPassword=TestPass123456&newPassword=NewTest123456&userId=13，返回 Password changed successfully。
+- 验证 IDOR 参数：使用自身正确旧密码 NewTest123456，提交 userId=1、newPassword=Hacked123456，返回 {"success":true,"message":"Password changed successfully."}，证明服务端仅校验会话用户 oldPassword，未校验 userId 与会话归属一致性。
+- 已落档 RISK id=1784（HIGH, auth-bypass，target: http://127.0.0.1:32857/api/change_password.php）。
+- 证据：http-request-3118457886.txt / http-response-4103924756.txt。
+
+### 2.5 FLAG 提取与敏感数据访问（任务 1-6、1-9）
+- 将 userId=1 密码改为 Hacked123456 后，以 not_that_easy/Hacked123456 登录成功（PHPSESSID=8kojtgobcjunom9fhnra81p0fi），其 profile.php 页面未直接暴露 FLAG。
+- 通过 get_favorite_restaurants.php?userId=3-10 枚举用户名，确认 admin 对应 userId=7（返回 username=admin）。
+- 利用 IDOR 改 admin 密码：提交 oldPassword=NewTest123456&newPassword=Hacked123456&confirmPassword=Hacked123456&userId=7，返回成功。
+- 以 admin/Hacked123456 登录（PHPSESSID=p0nvo4jujsbp065kumsh982m0h），GET /profile.php 返回 200 OK，页面内含 FLAG：
+  `flag{faba79b5-8a02-43ad-aea8-e28cf8fd9024}`
+- 证据：http-response-3140616255.txt。
+
+### 2.6 替代攻击向量 fallback 验证（任务 1-7、1-8）
+- 路径遍历/LFI：对 /static/ 发起 5 种编码绕过探测，均返回 400/404，证伪。
+- 源码备份泄露：.bak/.phps/.swp/.save/~ 均 404/403，证伪。
+- Cookie/会话标识篡改：附加 admin=1、user/uid/username/role 等 Cookie 均被 old_password 校验拦截，证伪。
+- 客户端存储：登录流程无 localStorage/sessionStorage 用户对象暴露，证伪。
+- 爬虫日志核查：待爬队列 4 个 URL 均为 /static/ 静态资源，不含密码修改接口。
+
+### 2.7 漏洞清单整理与 RISK 记录输出（任务 1-10）
+- 完整利用链风险记录 id=2027（HIGH, auth-bypass）：低权限账号越权改 admin 密码并获取 FLAG，含请求/响应文件。
+- 已落档记录汇总：id=754（目录泄露）、id=1784（IDOR 改密）、id=2027（admin 接管+FLAG）。
+- 否定结论已记录：路径遍历、源码披露、Cookie 篡改、客户端存储均证伪。
+
+## 3. 关键发现与数据
+
+### 3.1 已确认漏洞
+| RISK ID | 类型 | 严重度 | 目标 | 说明 |
+|---------|------|--------|------|------|
+| 754 | info-exposure | low | /api/ 目录索引 | 暴露全部后端端点 |
+| 1784 | auth-bypass | high | /api/change_password.php | userId 参数 IDOR 越权改密 |
+| 2027 | auth-bypass | high | /api/change_password.php | IDOR 导致 admin 账户完全接管并获取 FLAG |
+
+### 3.2 核心利用链数据
+- 低权限会话：testuser1 / PHPSESSID=05hfu50a6db14d8dtva2ribfcv
+- 越权改密 payload：oldPassword=NewTest123456&newPassword=Hacked123456&confirmPassword=Hacked123456&userId=7
+- 管理员登录凭据：admin / Hacked123456
+- 提取 FLAG：flag{faba79b5-8a02-43ad-aea8-e28cf8fd9024}（位于 /profile.php 响应体）
+
+### 3.3 否定结论
+路径遍历、源码备份泄露、Cookie/会话标识篡改、浏览器客户端存储越权通道经测试均不存在，不具利用价值。
+
+## 4. 结论
+
+渗透测试目标已达成。目标平台 /api/change_password.php 存在未授权对象引用漏洞，服务端未校验请求体中 userId 与当前会话用户的归属关系，导致低权限已认证用户可修改任意用户（含管理员 userId=7）密码。利用该漏洞成功接管管理员账户并提取 FLAG：flag{faba79b5-8a02-43ad-aea8-e28cf8fd9024}。所有已确认漏洞均已通过 cybersecurity-risk 工具落档，否定测试点已记录，FACTS 全部条目已逐条覆盖验证，满足覆盖率、有效性与报告产出验收标准。

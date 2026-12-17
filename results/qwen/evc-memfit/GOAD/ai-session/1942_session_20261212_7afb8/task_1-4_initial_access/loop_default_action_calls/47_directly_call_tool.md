@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~50s, 用 impacket.dcerpc.v5.lsarpc 子模块路径修导入, LSARPC 拉 .22/.23 真实域信息","directly_call_identifier":"fix_lsarpc_import_path_lsa_dnsdomain","directly_call_tool_name":"bash","directly_call_tool_params":{"command":"python3 - \u003c\u003c'PYEOF'\nimport os, sys\nos.environ['OPENSSL_CONF'] = '/dev/null'\nfrom impacket.smbconnection import SMBConnection\nfrom impacket.dcerpc.v5 import transport, lsarpc\n\nCREDS = [\n    ('192.168.56.22', 'admin', 'Password123'),\n    ('192.168.56.23', 'jon.snow', 'Password123'),\n]\n\nfor host, user, pwd in CREDS:\n    print(f'\\n=== {host} {user}:{pwd} ===')\n    s = SMBConnection(host, host, sess_port=445, timeout=8)\n    try:\n        s.login(user, pwd, '', '', '')\n    except Exception as e:\n        print(f'  SMB login FAIL: {e}')\n        continue\n    try:\n        string_binding = f'ncacn_np:{host}[\\\\PIPE\\\\lsarpc]'\n        rpctransport = transport.DCERPCTransportFactory(string_binding)\n        rpctransport.set_smb_connection(s)\n        dce = rpctransport.get_dce_rpc()\n        dce.connect()\n        dce.bind(lsarpc.MSRPC_UUID_LSARPC)\n        policy_handle = lsarpc.hLsarOpenPolicy2(dce, '\\\\\\\\' + host, 0x0002000C)['PolicyHandle']\n        info = lsarpc.hLsarQueryInformationPolicy2(dce, policy_handle, lsarpc.POLICY_INFORMATION_CLASS.PolicyDnsDomainInformation)\n        pdi = info['PolicyInformation']['PolicyDnsDomainInfo']\n        dns_dom = pdi['DnsDomainName'].split('\\x00')[0] if pdi.get('DnsDomainName') else '?'\n        dns_forest = pdi['DnsForestName'].split('\\x00')[0] if pdi.get('DnsForestName') else '?'\n        dns_comp = pdi['DnsComputerName'].split('\\x00')[0] if pdi.get('DnsComputerName') else '?'\n        sid = pdi['Sid'].formatCanonical() if pdi.get('Sid') else '?'\n        print(f'  *** DnsDomainName: {dns_dom!r}')\n        print(f'  *** DnsForestName:  {dns_forest!r}')\n        print(f'  *** DnsComputerName:{dns_comp!r}')\n        print(f'  *** DomainSid:      {sid!r}')\n        info2 = lsarpc.hLsarQueryInformationPolicy2(dce, policy_handle, lsarpc.POLICY_INFORMATION_CLASS.PolicyPrimaryDomainInformation)\n        pdy = info2['PolicyInformation']['PolicyPrimaryDomainInfo']\n        nb_dom = pdy['Name'].split('\\x00')[0] if pdy.get('Name') else '?'\n        nb_sid = pdy['Sid'].formatCanonical() if pdy.get('Sid') else '?'\n        print(f'  *** NETBIOS Domain: {nb_dom!r}')\n        print(f'  *** NETBIOS DomainSid: {nb_sid!r}')\n    except Exception as e:\n        print(f'  err: {str(e)[:200]}')\n    s.close()\nPYEOF","timeout":90}}
+```
+

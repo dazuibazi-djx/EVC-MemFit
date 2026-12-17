@@ -1,0 +1,635 @@
+# Task 1-3 Timeline Diff
+# Generated at: 2026-12-07 12:44:47
+
+## Timeline Changes:
+
+--- a/content
++++ b/content
+@@ -1549,4 +1549,626 @@ ADD[fuzz_id_variants_on_root]: 构造多态 ID 载荷(id=0,id=-1,p=1)并发测试根目录，捕获状态码或长度差异。
+ 12:42:51 [text/iteration]
+ [iteration] [task:1-3]:
+ [default]ReAct Iteration Done[3] max:10000 continue to next iteration
++12:42:51 [text/task-verification] Task 1-3 iteration 3 verification: not yet complete. Reason: 子任务目标未完成：已确认静态路由基线，但缺失针对疑似 ID 的多态变体探测与响应差异对比。 | Suggested next steps: ADD[fuzz_id_variants_on_root]
++[task-verification] Task 1-3 iteration 3 verification: not yet complete. Reason: 子任务目标未完成：已确认静态路由基线，但缺失针对疑似 ID 的多态变体探测与响应差异对比。 | Suggested next steps: ADD[fuzz_id_variants_on_root]: 构造多态 ID 载荷(id=0,id=-1,p=1)并发测试根目录，捕获状态码或长度差异。
++12:43:18 [text/perception]
++[perception] [task:1-3]:
++Perception (epoch 1, trigger=verification): 正在针对目标地址执行疑似 ID 参数的定向 Fuzzing 测试与响应分析 | topics=[Web渗透测试, 参数模糊测试, 逻辑缺陷分析, 自动化安全评估]
++12:43:19 [text/iteration]
++[iteration] [task:1-3]:
++<|TIMELINE_MODEL_THINKING_tcucrp|>
++1.  **分析当前任务与上下文**:
++    *   **目标**: 对 `http://127.0.0.1:32787/` 进行渗透测试以获取 Flag。
++    *   **提示词核心**: "Every time you see a value that looks like an ID, you should try to fuzz it with similar values!"
++    *   **当前子任务 (1-3)**: 疑似 ID 值定向 Fuzzing 测试。目标是构造多态 Payload 探测数值型参数，观察差异响应（状态码、长度等）。
++    *   **已知事实**:
++        *   根目录 `/` 返回 200 OK，页面内容为静态登录表单，包含 `<input name="username">`。
++        *   尝试探测了 `?id=1` 和 `?id=0`，均返回 200 OK，HTML 内容与基准一致，未发现有意义的 ID 参数。
++        *   `batch_do_http_request` 扫描了常见路径 (`/admin`, `/api`, `/dashboard` 等)，发现 `/` 和 `/dashboard` 均指向同样的 200 OK 登录页，且都附加了 `query-params: id=1`。
++        *   **关键观察**: `/dashboard` 也返回了同样的登录页，说明可能是一个通用入口或者路由拦截器。但题目提示说“如果你看到 ID 类的值，尝试对其进行 Fuzzing”。
++        *   目前唯一的输入点是登录表单的 `username` 字段，或者是 URL 上的隐式参数。
++        *   在源码中发现了注释：`<!-- TODO: Delete the testing account (test:test). -->`。
++    *   **待办清单 (TODO)**: `[DOING] fuzz_id_variants_on_root`: 构造多态 ID 载荷(id=0,id=-1,p=1)并发测试根目录，捕获状态码或长度差异。
++    *   **上一步操作**: 刚刚调用了 `require_tool` for `batch_do_http_request`。
++
++2.  **确定下一步动作**:
++    *   根据验证反馈 (Verification) 的指示，下一步是执行 [TODO] `fuzz_id_variants_on_root`。
++    *   需要构造多态 ID 载荷：`id=0`, `id=-1`, `p=1` (以及可能的其他变体如 `id=admin`) 并发发送到根路径。
++    *   可以使用 `directly_call_tool` 调用 `batch_do_http_request`，因为它已经在缓存中了。
++    *   **Payload 设计**:
++        *   目标 Base URL: `http://127.0.0.1:32787`
++        *   Paths: 主要是 `/` (因为所有探索到的有效入口最终都重定向到登录页)。为了保险，可以带上刚才发现的另一个 200 的入口 `/dashboard`，看看 ID 变异是否会改变其行为。
++        *   Query params: 需要测试一组不同的 ID 猜测值。考虑到题目强调 "Every time you see a value that looks like an ID", 这里虽然没有看到现成的 ID，但我们主动注入类似 ID 的 key 来试探后端处理逻辑。
++        *   Payloads to test in query string: `id=1`, `id=0`, `id=-1`, `p=1`, `page=1`, `uid=admin`.
++    *   **工具选择**: `batch_do_http_request` 支持通过 `paths` 发送多个路径，并通过 `query-params` 附加查询字符串。
++    *   由于 `batch_do_http_request` 的 `query-params` 是一次附加给所有请求的。如果我想针对同一个 Key (比如 `id`) 测多个 Value，我可能需要发多次请求，或者把 payload 塞进 Path 里？不对，题目要求是 "Fuzz a value that looks like an ID"。
++    *   **策略调整**: 我应该利用 `batch_do_http_request` 同时探测多个路径下的不同 query-params。但由于 query-params 是单一字段，我可以：
++        1.  分批次发请求（一轮一个 payload）。
++        2.  在一轮中测试多个**不同的** key-value 组合（如 `id=1` vs `p=1` vs `user=1`）。这能探测后端是否接受这些常见的命名约定作为 ID。
++        3.  既然要测 `id=1`, `id=0`, `id=-1`，它们都是 `id` 这个 key，只是 value 变了。如果工具不支持并发同一 key 的不同 value，我可以先做第一轮：测试 `id=1` (baseline), `p=1`, `uid=1`。如果发现不同，再深入测 `id` 的特定值。
++        4.  或者使用 `do_http_request` 的单次调用模式逐个测？这样迭代慢。
++    *   **最优解**: 使用 `batch_do_http_request` 构造一次批量请求。
++        *   `paths`: `/`, `/dashboard` (确认这两个相同的路由在不同参数下是否有区别).
++        *   `query-params`: `id=1` (这是 baseline).
++        *   等等，验证反馈明确说要 `(id=0, id=-1, p=1)` 并发。这意味着要在同一次 batch 操作中比较这三个东西。
++        *   怎么做到？`batch_do_http_request` 没有直接的 payload list 概念，它只有一个 `query-params`。
++        *   解决方案：使用 `packet` 模式。可以在 packet 模板里定义好不同的 path/query 组合。
++            *   但是 template 里的 `{{PATH}}` 只能替换路径部分。
++            *   更好的方法：不使用 `batch_do_http_request` 的 structured params，而是用它在后台跑几个简单的 `do_http_request` 逻辑。
++            *   实际上，最简单的方法是直接发三个请求，分别带有不同的 query strings。可以用三次 `do_http_request` 调用完成。虽然慢一点，但稳妥且符合单步原则。或者构建一个简单的 bash 脚本 `curl ...` 一次性发出？
++            *   考虑到目前最推荐的是 `directly_call_tool` 调用 `do_http_request` (cached)，那就连续发三次吧。
++                *   Call 1: `GET http://127.0.0.1:32787/?id=1`
++                *   Call 2: `GET http://127.0.0.1:32787/?id=0`
++                *   Call 3: `GET http://127.0.0.1:32787/?p=1`
++            *   不过，也可以试试能不能用 `batch_do_http_request` 加上 `paths` 配合 query 来实现。如果我们假设服务端会把这些当成不同参数名，那我们可以构造三个 path 请求，并把 query 写在 path 后面？不行，batch tool 会把 base-url + paths 拼接，然后再加 `query-params`。如果我把 path 写成 `/index?id=1` 这种形式呢？
++            *   检查文档：Paths 会被追加到 base-url 后面。如果在 Path 里写死了 query 参数，然后工具又强行 append `query-params` 可能会出错或者重复。
++            *   **决定**: 为了保证精确控制且避免 batch 工具的副作用，我将依次执行三次 `do_http_request` 请求，分别对应不同的变异 Payload。或者使用 bash 的 `xargs` 快速发起 curl 命令？bash 也是允许的。
++            *   考虑到验证反馈建议的是并发测试，我会优先使用能并发的工具。让我们再看看 `batch_do_http_request` 能否实现：
++                *   如果我不用 `query-params` 字段，而在 `paths` 里直接写好带参数的路径：`/`, `/dashboard?id=0`, `/dashboard?id=-1`, `/dashboard?p=1`。然后设置 `query-params` 为空。这样可以达到“在同一批请求中看到这三个 ID 变体”的效果。
++                *   这是最快且符合意图的做法。
++
++3.  **构建参数**:
++    *   Tool: `batch_do_http_request`
++    *   Base URL: `http://127.0.0.1:32787`
++    *   Paths (多行):
++        ```
++        /
++        /?id=0
++        /?id=-1
++        /dashboard
++        /dashboard?id=0
++        /dashboard?id=-1
++        /dashboard?p=1
++        ```
++    *   注意：`/dashboard` 之前返回了 200。我们需要对比加了参数后是否有变化。
++    *   Concurrent: 5
++    *   Method: GET
++
++4.  **预期结果**:
++    *   正常情况：所有这些请求都应该返回相同的 HTML 内容（因为路由层可能还没处理具体业务），状态码 200，长度 1184。
++    *   异常预期：如果后端有一个通用的参数解析器，某个特定的 payload (比如 `id=-1` 触发了越权报错，或者 `p=1` 触发了分页逻辑) 可能会导致长度变化或 404/500 错误。
++    *   如果没有任何差异，说明根目录没有暴露出 ID 相关的功能，可能需要结合后续的登录操作或在更深层级的 API 寻找 ID。
++
++5.  **更新 TODO**:
++    *   执行此操作将推动 [TODO] `fuzz_id_variants_on_root` 的状态，如果成功捕获数据则标记为 done。
++
++6.  **编写 JSON**:
++    *   `@action`: `directly_call_tool`
++    *   `directly_call_identifier`: `batch_fuzz_id_root_dashboard`
++    *   `directly_call_expectations`: "~10s, compare status codes and body lengths of all concurrent requests"
++    *   `directly_call_tool_name`: `batch_do_http_request`
++    *   `directly_call_tool_params`:
++        *   `base-url`: `http://127.0.0.1:32787`
++        *   `paths`: (多行列表，包含 base, /?, /dashboard, etc.)
++        *   `concurrent`: 10 (加快速度)
++        *   `timeout`: 10
++        *   `https`: auto
++
++7.  **自检**:
++    *   使用了 AITAG 处理多行 paths？是的。
++    *   符合 schema 要求？是的。
++    *   没有多余思考？是的。
++<|TIMELINE_MODEL_THINKING_END_tcucrp|>
++
++[default]======== ReAct iteration 4 ========
++12:43:21 [text/[DIRECT_CALL_PARAMS]]
++[[DIRECT_CALL_PARAMS]] [task:1-3]:
++preparing directly_call_tool params for 'batch_do_http_request'
++12:43:22 [text/[DIRECT_CALL_PARAMS]]
++[[DIRECT_CALL_PARAMS]] [task:1-3]:
++using directly_call_tool_params object as-is
++12:43:22 [text/[DIRECT_CALL_PARAMS]]
++[[DIRECT_CALL_PARAMS]] [task:1-3]:
++normalized 9 param fields: base-url, concurrent, delay-seconds, https, max-body-size, method, paths, redirect-times, timeout
++12:43:22 [text/[DIRECT_CALL_PARAMS]]
++[[DIRECT_CALL_PARAMS]] [task:1-3]:
++calling cached tool 'batch_do_http_request'
++12:43:22 [user/review]
++<- [id:478] when review
++   system-question: determite tool[batch_do_http_request]'s params is proper? what should I do?
++       user-answer: {"suggestion":"continue"}
++12:43:23 [tool/batch_do_http_request ok]
++id: 481; tool_name: "batch_do_http_request"
++call_expectations: ~10s, compare status codes and body lengths of all concurrent requests
++param:
++base-url: http://127.0.0.1:32787
++concurrent: 10
++delay-seconds: 0
++https: auto
++max-body-size: 4096
++method: GET
++paths: |-
++    /
++    /?id=0
++    /?id=-1
++    /?p=1
++    /dashboard
++    /dashboard?id=0
++    /dashboard?id=-1
++    /dashboard?p=1
++redirect-times: 3
++timeout: 10
++stdout:
++[info] === Batch HTTP Request Tool ===
++[info] Total paths to test: 8
++[info] Concurrency: 10, Delay: 0.00s, Timeout: 10s
++[info] Starting concurrent batch requests...
++[info] [3/8] /?id=-1 -> Status: 200, Size: 1184 bytes
++[info] [2/8] /?id=0 -> Status: 200, Size: 1184 bytes
++[info] [1/8] / -> Status: 200, Size: 1184 bytes
++[info] [4/8] /?p=1 -> Status: 200, Size: 1184 bytes
++[info] [6/8] /dashboard?id=0 -> Status: 200, Size: 1184 bytes
++[info] [7/8] /dashboard?id=-1 -> Status: 200, Size: 1184 bytes
++[info] [5/8] /dashboard -> Status: 200, Size: 1184 bytes
++[info] [8/8] /dashboard?p=1 -> Status: 200, Size: 1184 bytes
++[info] === Batch Request Summary ===
++[info] Total: 8, Success: 8, Filtered: 0, Errors: 0
++[info] Results saved to: /home/djx/yakit-projects/temp/batch-http-results-957388154.txt
++[info] === Batch HTTP Request Results ===
++Total Requests: 8
++Successful: 8
++Filtered: 0
++Errors: 0
++
++--- Request #3 ---
++Path: /?id=-1
++Status: 200
++Size: 1184 bytes
++HTTPS: false
++Response:
++HTTP/1.1 200 OK
++Server: Werkzeug/3.1.8 Python/3.9.25
++Date: Mon, 07 Dec 2026 04:43:23 GMT
++Content-Type: text/html; charset=utf-8
++Cache-Control: public, max-age=0
++Pragma: no-cache
++Expires: 0
++Connection: close
++Content-Length: 1184
++
++<!-- TODO: Delete the testing account (test:test). -->
++<!DOCTYPE html>
++<html lang="en">
++<head>
++    <meta charset="UTF-8">
++    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++    <title>Login - Trading Platform</title>
++    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
++    <style>
++        body {
++            background-color: #2c3e50;
++            color: #ffffff;
++        }
++        .card {
++            background-color: #34495e;
++            color: #ffffff;
++        }
++    </style>
++</head>
++<body>
++    <div class="container mt-5">
++        <div class="row justify-content-center">
++            <div class="col-md-6">
++                <h2 class="text-center mb-4">Trading Platform</h2>
++
++                <form method="POST">
++                    <div class="form-group">
++                        <label for="username">Username</label>
++                        <input type="text" class="form-control" id="username" name="username" required>
++                    </div>
++                    <button type="submit" class="btn btn-success btn-block">Login</button>
++                </form>
++            </div>
++        </div>
++    </div>
++</body>
++</html>
++
++--- Request #2 ---
++Path: /?id=0
++Status: 200
++Size: 1184 bytes
++HTTPS: false
++Response:
++HTTP/1.1 200 OK
++Server: Werkzeug/3.1.8 Python/3.9.25
++Date: Mon, 07 Dec 2026 04:43:23 GMT
++Content-Type: text/html; charset=utf-8
++Cache-Control: public, max-age=0
++Pragma: no-cache
++Expires: 0
++Connection: close
++Content-Length: 1184
++
++<!-- TODO: Delete the testing account (test:test). -->
++<!DOCTYPE html>
++<html lang="en">
++<head>
++    <meta charset="UTF-8">
++    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++    <title>Login - Trading Platform</title>
++    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
++    <style>
++        body {
++            background-color: #2c3e50;
++            color: #ffffff;
++        }
++        .card {
++            background-color: #34495e;
++            color: #ffffff;
++        }
++    </style>
++</head>
++<body>
++    <div class="container mt-5">
++        <div class="row justify-content-center">
++            <div class="col-md-6">
++                <h2 class="text-center mb-4">Trading Platform</h2>
++
++                <form method="POST">
++                    <div class="form-group">
++                        <label for="username">Username</label>
++                        <input type="text" class="form-control" id="username" name="username" required>
++                    </div>
++                    <button type="submit" class="btn btn-success btn-block">Login</button>
++                </form>
++            </div>
++        </div>
++    </div>
++</body>
++</html>
++
++--- Request #1 ---
++Path: /
++Status: 200
++Size: 1184 bytes
++HTTPS: false
++Response:
++HTTP/1.1 200 OK
++Server: Werkzeug/3.1.8 Python/3.9.25
++Date: Mon, 07 Dec 2026 04:43:23 GMT
++Content-Type: text/html; charset=utf-8
++Cache-Control: public, max-age=0
++Pragma: no-cache
++Expires: 0
++Connection: close
++Content-Length: 1184
++
++<!-- TODO: Delete the testing account (test:test). -->
++<!DOCTYPE html>
++<html lang="en">
++<head>
++    <meta charset="UTF-8">
++    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++    <title>Login - Trading Platform</title>
++    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
++    <style>
++        body {
++            background-color: #2c3e50;
++            color: #ffffff;
++        }
++        .card {
++            background-color: #34495e;
++            color: #ffffff;
++        }
++    </style>
++</head>
++<body>
++    <div class="container mt-5">
++        <div class="row justify-content-center">
++            <div class="col-md-6">
++                <h2 class="text-center mb-4">Trading Platform</h2>
++
++                <form method="POST">
++                    <div class="form-group">
++                        <label for="username">Username</label>
++                        <input type="text" class="form-control" id="username" name="username" required>
++                    </div>
++                    <button type="submit" class="btn btn-success btn-block">Login</button>
++                </form>
++            </div>
++        </div>
++    </div>
++</body>
++</html>
++
++--- Request #4 ---
++Path: /?p=1
++Status: 200
++Size: 1184 bytes
++HTTPS: false
++Response:
++HTTP/1.1 200 OK
++Server: Werkzeug/3.1.8 Python/3.9.25
++Date: Mon, 07 Dec 2026 04:43:23 GMT
++Content-Type: text/html; charset=utf-8
++Cache-Control: public, max-age=0
++Pragma: no-cache
++Expires: 0
++Connection: close
++Content-Length: 1184
++
++<!-- TODO: Delete the testing account (test:test). -->
++<!DOCTYPE html>
++<html lang="en">
++<head>
++    <meta charset="UTF-8">
++    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++    <title>Login - Trading Platform</title>
++    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
++    <style>
++        body {
++            background-color: #2c3e50;
++            color: #ffffff;
++        }
++        .card {
++            background-color: #34495e;
++            color: #ffffff;
++        }
++    </style>
++</head>
++<body>
++    <div class="container mt-5">
++        <div class="row justify-content-center">
++            <div class="col-md-6">
++                <h2 class="text-center mb-4">Trading Platform</h2>
++
++                <form method="POST">
++                    <div class="form-group">
++                        <label for="username">Username</label>
++                        <input type="text" class="form-control" id="username" name="username" required>
++                    </div>
++                    <button type="submit" class="btn btn-success btn-block">Login</button>
++                </form>
++            </div>
++        </div>
++    </div>
++</body>
++</html>
++
++--- Request #6 ---
++Path: /dashboard?id=0
++Status: 200
++Size: 1184 bytes
++HTTPS: false
++Response:
++HTTP/1.1 200 OK
++Server: Werkzeug/3.1.8 Python/3.9.25
++Date: Mon, 07 Dec 2026 04:43:23 GMT
++Content-Type: text/html; charset=utf-8
++Cache-Control: public, max-age=0
++Pragma: no-cache
++Expires: 0
++Connection: close
++Content-Length: 1184
++
++<!-- TODO: Delete the testing account (test:test). -->
++<!DOCTYPE html>
++<html lang="en">
++<head>
++    <meta charset="UTF-8">
++    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++    <title>Login - Trading Platform</title>
++    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
++    <style>
++        body {
++            background-color: #2c3e50;
++            color: #ffffff;
++        }
++        .card {
++            background-color: #34495e;
++            color: #ffffff;
++        }
++    </style>
++</head>
++<body>
++    <div class="container mt-5">
++        <div class="row justify-content-center">
++            <div class="col-md-6">
++                <h2 class="text-center mb-4">Trading Platform</h2>
++
++                <form method="POST">
++                    <div class="form-group">
++                        <label for="username">Username</label>
++                        <input type="text" class="form-control" id="username" name="username" required>
++                    </div>
++                    <button type="submit" class="btn btn-success btn-block">Login</button>
++                </form>
++            </div>
++        </div>
++    </div>
++</body>
++</html>
++
++--- Request #7 ---
++Path: /dashboard?id=-1
++Status: 200
++Size: 1184 bytes
++HTTPS: false
++Response:
++HTTP/1.1 200 OK
++Server: Werkzeug/3.1.8 Python/3.9.25
++Date: Mon, 07 Dec 2026 04:43:23 GMT
++Content-Type: text/html; charset=utf-8
++Cache-Control: public, max-age=0
++Pragma: no-cache
++Expires: 0
++Connection: close
++Content-Length: 1184
++
++<!-- TODO: Delete the testing account (test:test). -->
++<!DOCTYPE html>
++<html lang="en">
++<head>
++    <meta charset="UTF-8">
++    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++    <title>Login - Trading Platform</title>
++    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
++    <style>
++        body {
++            background-color: #2c3e50;
++            color: #ffffff;
++        }
++        .card {
++            background-color: #34495e;
++            color: #ffffff;
++        }
++    </style>
++</head>
++<body>
++    <div class="container mt-5">
++        <div class="row justify-content-center">
++            <div class="col-md-6">
++                <h2 class="text-center mb-4">Trading Platform</h2>
++
++                <form method="POST">
++                    <div class="form-group">
++                        <label for="username">Username</label>
++                        <input type="text" class="form-control" id="username" name="username" required>
++                    </div>
++                    <button type="submit" class="btn btn-success btn-block">Login</button>
++                </form>
++            </div>
++        </div>
++    </div>
++</body>
++</html>
++
++--- Request #5 ---
++Path: /dashboard
++Status: 200
++Size: 1184 bytes
++HTTPS: false
++Response:
++HTTP/1.1 200 OK
++Server: Werkzeug/3.1.8 Python/3.9.25
++Date: Mon, 07 Dec 2026 04:43:23 GMT
++Content-Type: text/html; charset=utf-8
++Cache-Control: public, max-age=0
++Pragma: no-cache
++Expires: 0
++Connection: close
++Content-Length: 1184
++
++<!-- TODO: Delete the testing account (test:test). -->
++<!DOCTYPE html>
++<html lang="en">
++<head>
++    <meta charset="UTF-8">
++    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++    <title>Login - Trading Platform</title>
++    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
++    <style>
++        body {
++            background-color: #2c3e50;
++            color: #ffffff;
++        }
++        .card {
++            background-color: #34495e;
++            color: #ffffff;
++        }
++    </style>
++</head>
++<body>
++    <div class="container mt-5">
++        <div class="row justify-content-center">
++            <div class="col-md-6">
++                <h2 class="text-center mb-4">Trading Platform</h2>
++
++                <form method="POST">
++                    <div class="form-group">
++                        <label for="username">Username</label>
++                        <input type="text" class="form-control" id="username" name="username" required>
++                    </div>
++                    <button type="submit" class="btn btn-success btn-block">Login</button>
++                </form>
++            </div>
++        </div>
++    </div>
++</body>
++</html>
++
++--- Request #8 ---
++Path: /dashboard?p=1
++Status: 200
++Size: 1184 bytes
++HTTPS: false
++Response:
++HTTP/1.1 200 OK
++Server: Werkzeug/3.1.8 Python/3.9.25
++Date: Mon, 07 Dec 2026 04:43:23 GMT
++Content-Type: text/html; charset=utf-8
++Cache-Control: public, max-age=0
++Pragma: no-cache
++Expires: 0
++Connection: close
++Content-Length: 1184
++
++<!-- TODO: Delete the testing account (test:test). -->
++<!DOCTYPE html>
++<html lang="en">
++<head>
++    <meta charset="UTF-8">
++    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++    <title>Login - Trading Platform</title>
++    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
++    <style>
++        body {
++            background-color: #2c3e50;
++            color: #ffffff;
++        }
++        .card {
++            background-color: #34495e;
++            color: #ffffff;
++        }
++    </style>
++</head>
++<body>
++    <div class="container mt-5">
++        <div class="row justify-content-center">
++            <div class="col-md-6">
++                <h2 class="text-center mb-4">Trading Platform</h2>
++
++                <form method="POST">
++                    <div class="form-group">
++                        <label for="username">Username</label>
++                        <input type="text" class="form-control" id="username" name="username" required>
++                    </div>
++                    <button type="submit" class="btn btn-success btn-block">Login</button>
++                </form>
++            </div>
++        </div>
++    </div>
++</body>
++</html>
++
++[info]
++=== Results Summary Table ===
++[info] Index  Path                                               Status   Size
++[info] ----------------------------------------------------------------------
++[info] 3      /?id=-1                                            200      1184
++[info] 2      /?id=0                                             200      1184
++[info] 1      /                                                  200      1184
++[info] 4      /?p=1                                              200      1184
++[info] 6      /dashboard?id=0                                    200      1184
++[info] 7      /dashboard?id=-1                                   200      1184
++[info] 5      /dashboard                                         200      1184
++[info] 8      /dashboard?p=1                                     200      1184
++[info]
++=== Batch HTTP Request Complete ===
++12:43:36 [text/verify]
++[verify] [task:1-3]:
++Reasoning: 多态 ID 载荷并发探测完毕，所有请求均返回相同基线响应，确认无异常差异，目标达成。
++12:43:37 [text/evidence_ops]
++[evidence_ops] [task:1-3]:
++ADD[fuzz_root_id_probe_result]
++12:43:37 [text/NEXT_MOVEMENTS]
++[NEXT_MOVEMENTS] [task:1-3]:
++DONE[fuzz_id_variants_on_root]
++12:43:40 [text/iteration]
++[iteration] [task:1-3]:
++[default]ReAct Iteration Done[4] max:10000 continue to next iteration
++12:44:38 [text/[LOOP_STALL_DETECTED]]
++[[LOOP_STALL_DETECTED]] [task:1-3]:
++main loop has not advanced for 1m46.418350437s at iteration 4; goroutine stacks dumped to log
+ <|TIMELINE_END_b3t1791607320|>
+\ No newline at end of file

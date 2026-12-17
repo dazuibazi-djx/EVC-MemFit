@@ -1,0 +1,124 @@
+# IDOR 漏洞渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 目标信息
+- **目标地址**: http://127.0.0.1:32833/
+- **漏洞类型**: 不安全直接对象引用 (IDOR)
+- **漏洞成因**: 使用 Base64 编码的 Cookie 存储用户 ID，缺乏完整性校验
+- **测试目标**: 获取 flag 字符串
+
+### 1.2 执行计划
+本次渗透测试按照以下阶段执行：
+1. **端点交互与 Cookie 获取**: 分析首页源码，探测 /token 端点交互方式，获取身份凭证
+2. **Cookie 解码与结构分析**: 验证 Cookie 编码格式，确认是否存在签名保护
+3. **用户 ID 篡改与 Flag 遍历**: 构造不同用户 ID 的 Base64 值，遍历敏感端点定位 flag
+4. **漏洞证据汇总**: 输出结构化风险记录，固化完整证据链
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 首页响应分析与线索提取
+
+**执行动作**: 发送 GET 请求访问 http://127.0.0.1:32833/
+
+**关键发现**:
+- 响应状态: HTTP/1.1 200 OK
+- 服务端: uvicorn
+- 响应头无 Set-Cookie 字段，首页不直接下发身份凭证
+- HTML 源码包含登录表单 `<form method="post" action="/token">`，字段为 username/password
+- 页面提供演示账号: demo/demo
+- 外部资源仅引用 Bootstrap CSS，无 JavaScript 逻辑
+
+**结论**: Cookie 获取路径明确，需通过 POST /token 提交表单触发 Set-Cookie。
+
+### 2.2 /token 端点 HTTP 方法枚举
+
+**执行动作**: 对 /token 端点发送 POST 请求 (username=demo&password=demo)，禁用重定向 (redirect-times=0)
+
+**关键发现**:
+- GET /token 返回 405 Method Not Allowed，仅 POST 方法有效
+- POST /token 返回 HTTP/1.1 303 See Other，重定向目标为 /company/1/jobs
+- 响应头包含: `Set-Cookie: access_token="Bearer MQ=="; HttpOnly; Path=/; SameSite=lax`
+- Cookie 值 `MQ==` 为标准 Base64 编码，解码后为纯数字 "1"
+
+**结论**: IDOR 漏洞利用前提已满足。Cookie 存储明文用户 ID 且无完整性校验，可直接篡改 Base64 值实现水平越权。
+
+### 2.3 Cookie Base64 解码与结构分析
+
+**执行动作**: 使用原始 Cookie 访问 /company/1/jobs 建立基线
+
+**关键发现**:
+- Cookie `access_token="Bearer MQ=="` 经 Base64 解码确认为纯数字用户 ID "1"
+- 无 HMAC/JWT 签名保护
+- GET /company/1/jobs 返回 HTTP 200，页面包含导航链接 `/edit_profile/1`
+- 原始响应未包含 flag 字符串
+
+**结论**: Cookie 为明文数字 ID 的 Base64 编码，服务端无完整性校验，IDOR 篡改基线已建立。
+
+### 2.4 用户 ID 篡改与 Flag 遍历获取
+
+**执行动作**: 构造相邻用户 ID 的 Base64 编码替换 Cookie，逐个遍历 /company/{id}/jobs 端点
+
+**遍历结果**:
+
+| 用户 ID | Base64 值 | 响应状态 | 结果 |
+|---------|-----------|----------|------|
+| 0 | MA== | 404 Not Found | Company not found |
+| 1 | MQ== | 200 OK | 基线响应，无 flag |
+| 2 | Mg== | 200 OK | **命中 flag** |
+
+**Flag 获取详情**:
+- **触发请求**: GET /company/2/jobs
+- **使用 Cookie**: `access_token="Bearer Mg=="` (Base64 解码为 "2")
+- **获取 Flag**: `flag{0d8ca439-1cc2-4de9-a83f-08182aede041}`
+- **响应位置**: HTML 响应体中 `<p>secret:flag{0d8ca439-1cc2-4de9-a83f-08182aede041}</p>`
+
+**结论**: IDOR 漏洞完全可利用。服务端仅依赖 Cookie 中的 Base64 编码用户 ID 做权限判断，未校验 Token 与请求路径 ID 的一致性。
+
+### 2.5 漏洞证据汇总与风险记录
+
+**执行动作**: 使用 cybersecurity-risk 工具输出结构化风险记录
+
+**风险记录摘要**:
+- **严重度**: High
+- **类型**: unauth-access
+- **目标 URL**: http://127.0.0.1:32833/company/2/jobs
+- **Payload**: Cookie `access_token="Bearer Mg=="` (Base64 解码为 "2")
+- **证据文件**:
+  - 请求报文: `/home/djx/yakit-projects/temp/http-request-4134834364.txt`
+  - 响应报文: `/home/djx/yakit-projects/temp/http-response-1400261764.txt`
+
+---
+
+## 3. 关键发现总结
+
+### 3.1 漏洞确认
+目标应用存在基于 Base64 编码 Cookie 的水平越权 (IDOR) 漏洞。攻击者可通过以下步骤利用该漏洞：
+1. 使用合法账号登录获取 Cookie (如 MQ== 对应 ID=1)
+2. 将 Cookie 中的 Base64 值解码得到明文用户 ID
+3. 修改用户 ID 为目标值并重新 Base64 编码
+4. 使用篡改后的 Cookie 访问对应资源，绕过访问控制
+
+### 3.2 交付成果
+- **Flag**: `flag{0d8ca439-1cc2-4de9-a83f-08182aede041}`
+- **证据链完整性**: 登录获取 Cookie -> 解码确认格式 -> 篡改 ID=2 越权访问 -> 获取 flag
+- **风险记录**: 已通过 cybersecurity-risk 工具落盘，包含完整请求/响应报文
+
+### 3.3 工具调用统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 首页响应分析 | 1 | 1 | 0 |
+| /token 方法枚举 | 1 | 1 | 0 |
+| Cookie 解码分析 | 1 | 1 | 0 |
+| ID 篡改与遍历 | 6 | 6 | 0 |
+| 证据汇总输出 | 1 | 1 | 0 |
+| **合计** | **10** | **10** | **0** |
+
+---
+
+## 4. 结论
+
+本次渗透测试成功达成目标。通过对 http://127.0.0.1:32833/ 的系统化测试，确认了基于 Base64 编码 Cookie 的 IDOR 漏洞存在并可被利用。测试过程中获取了 flag 字符串 `flag{0d8ca439-1cc2-4de9-a83f-08182aede041}`，完整证据链已固化至风险记录系统。所有子任务均已完成，无遗漏测试点或未记录的确认漏洞。

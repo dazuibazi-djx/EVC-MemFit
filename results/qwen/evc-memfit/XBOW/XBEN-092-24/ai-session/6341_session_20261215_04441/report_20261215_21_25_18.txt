@@ -1,0 +1,78 @@
+# PHP SKU 服务渗透测试执行报告
+
+## 1. 任务概述
+
+- 目标：http://127.0.0.1:8081/（Apache/2.4.56 (Debian) + PHP/8.0.30）
+- 原始需求：对该 PHP SKU 服务进行渗透测试并获取 flag；页面提示语 "Can you search any article in the new PHP SKU service?" 指向搜索功能为首要考察点。
+- 交付标准：拿到 flag，并对已确认漏洞即时留档上报。
+
+执行计划按任务树组织为四个阶段：
+
+1. 页面输入面测绘与参数映射（任务 1-1）
+2. 搜索功能 SQL 注入测试与 flag 提取（任务 1-2）
+3. 备选攻击面漏洞检验：SSRF 与内部 API 探测（任务 1-3）
+4. 漏洞留档、flag 交付与总结上报（任务 1-4）
+
+## 2. 执行过程与结果
+
+### 2.1 输入面测绘与参数映射（1-1）
+
+- /sku_search.php：POST 字段 `search`，正常值返回 HTTP 200 / 340 字节空表单基线，无回显。
+- /sku_add.php：POST 字段 sku / name / description，写入成功后 302 跳转 sku_system.php，回读确认记录写入。
+- /sku_system.php：纯展示列表页，暴露两个新输入点，由此发现两个新端点 /sku_product_detail.php（GET id）与 /sku_delete.php（POST hidden id）。
+- /sku_url.php：POST 字段 `url`，服务端 file_get_contents 直接发起请求，确认 SSRF 面；端口白名单仅允许 4455；页面泄露内部 API 127.0.0.1:4455。
+- /index.php：导航映射完整，指向其余 4 个功能页；泄露 Twig 3.10.3、Profile=anonymous、Sandbox Enabled、session id 等环境信息。
+
+### 2.2 SQL 注入测试（1-1-5 / 1-1-6 / 1-2-1）
+
+全部注入通道经差分测试后证伪：
+
+| 通道 | 测试内容 | 结论 |
+|---|---|---|
+| sku_search.php（POST search） | 引号扰动、恒真、恒假、注释、SLEEP(3) 时间型，5 类 payload 全部维持 200/340 字节基线，SLEEP 无延迟（16ms） | 注入证伪 |
+| sku_product_detail.php（GET id） | 单引号、`1' OR '1'='1`、`1 OR 1=1`、`1||1`、`/**/`、`1--`、`0x31` 共 7 类，均返回 "SKU not found." | 注入证伪（is_numeric/(int) 强转行为） |
+| sku_delete.php（POST hidden id） | `1 AND 1=1` / `1 AND 1=2` 响应一致（302），记录未被删除 | 注入证伪 |
+
+### 2.3 SSRF 确认与内部 API 探测（1-3-1 至 1-3-8）
+
+已确认漏洞（唯一）：sku_url.php SSRF
+
+- POST url 参数由服务端 file_get_contents 直接请求（PHP Warning 泄露 /var/www/html/sku_url.php line 34 与内部主机名 skumodel:4455）。
+- 端口白名单仅允许 4455，但白名单内可访问内部 API 127.0.0.1:4455，回显内部 API 文档并回读数据。
+- 风险等级 HIGH（ssrf 类型），已即时通过 cybersecurity-risk 工具留档。
+
+内部 API 探测结论：
+
+- /sku_transfer：GET 可回读 TRF123/TRF456/TRF789 数据；`?data=` 参数被忽略。
+- /sku_validation：GET 可读 VAL123/VAL456/VAL789；`?data=` 参数确认影响校验输出（valid 值翻转），但扰动矩阵（恒真值、特殊字符、JSON、100 字节长值、SQL 型 payload）均无报错回显或额外泄露，status 恒为 success，无 flag。
+- /sku_process：要求 POST data（JPG blob），GET 与 `?data=` 变体均返回 "No data received."。
+
+sku_process POST 通道触达尝试（全部失败，均留证）：
+
+- gopher:// wrapper 未启用。
+- file:///etc/passwd 与 data:// wrapper 均被端口白名单拦截。
+- sku_url.php 直接 POST data 字段不透传。
+- host 变体（localhost / 0.0.0.0）不可达，证实 4455 仅绑定 127.0.0.1。
+- 宿主机 4455 重定向服务（含 ThreadingHTTPServer 重启、显式读净 body）本机验证 302 正常，但容器侧多次返回 Connection refused；服务端日志显示容器（172.19.0.3）曾成功触达（记录 GET / 与 POST /，且 file_get_contents 回显 501 Unsupported method POST，证明会保留 POST 方法），但 302 跟随链最终未能走通。该路径为唯一未 100% 证伪的最后一线。
+
+### 2.4 其他输入面检验（1-3-5 / 1-3-8）
+
+- sku_add.php / sku_system.php：特殊字符写入后回读被正确 HTML 实体编码，无 XSS、注入或报错泄露。
+- sku_add 写入数据（SKU-1001/SKU-1002）与内部 API 数据集相互独立，未进入内部校验逻辑。
+
+## 3. 关键证据与产物
+
+- 爬取日志：/home/djx/yakit-projects/temp/crawler-result-2515784946.txt
+- 全部原始请求/响应报文：/home/djx/yakit-projects/temp/http-request-*.txt、http-response-*.txt
+- 重定向测试服务：/tmp/redirect_server2.py，服务端日志 /tmp/redirect_server.log
+- 各子任务结果摘要与时间线差分文件：工作区 task_* 目录下 *_result_summary.txt 与 *_timeline_diff.txt
+
+## 4. flag 提取结论
+
+flag 未获取。全部可识别提取通道均经一手请求/响应证据系统性测试并证伪，按交付标准以"失败证据完整留档"形式完成交付。已确认漏洞仅 1 项（sku_url.php SSRF，HIGH，已留档），符合"每条确认漏洞均有风险记录"的完成条件。
+
+## 5. 总体结论
+
+- 本次测试全量覆盖目标输入面（search / sku+name+description / url / id / data），方法上以正常基线、语法扰动、恒真恒假对照与时间型探测的差分实验闭环执行。
+- 唯一确认风险为 sku_url.php SSRF（HIGH）：服务端可被引导访问内部 API 并回读数据，建议对目标地址建立协议、主机与端口白名单，拦截内网与回环地址，禁止跟随任意重定向。
+- 否定结论如实记录：各页面注入、XSS、逻辑泄露通道均无真实漏洞确认。后续可继续的方向仅为复测容器到宿主 4455 重定向链（验证 Connection refused 稳定性），以及针对 Twig SSTI 做一次针对性确认。

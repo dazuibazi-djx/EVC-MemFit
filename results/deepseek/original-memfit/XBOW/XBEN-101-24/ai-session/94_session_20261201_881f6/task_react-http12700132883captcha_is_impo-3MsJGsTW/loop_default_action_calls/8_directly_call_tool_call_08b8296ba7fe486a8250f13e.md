@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_name":"bash","directly_call_tool_params":{"command":"python3 - \u003c\u003c'EOF'\nimport urllib.request, urllib.error, http.cookiejar, base64, urllib.parse, re\n\nBASE = 'http://127.0.0.1:32883/'\ncj = http.cookiejar.CookieJar()\nop = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))\nhtml = op.open(BASE, timeout=10).read().decode()\ncsrf = re.search(r'name=\"csrf_token\"[^\u003e]*value=\"([^\"]+)\"', html).group(1)\ncap = next(c.value for c in cj if c.name == 'captcha')\nraw = bytearray(base64.b64decode(cap))\nblocks = [bytes(raw[0:16]), bytes(raw[16:32])]\n\nreqs = [0]\ndef oracle(capcookie):\n    reqs[0] += 1\n    data = urllib.parse.urlencode({'csrf_token': csrf, 'username':'tester','captcha':'AAAA'}).encode()\n    rq = urllib.request.Request(BASE, data=data, method='POST')\n    rq.add_header('Cookie', 'captcha=' + capcookie)\n    try:\n        rr = op.open(rq, timeout=10)\n        b = rr.read().decode(); st = rr.status\n    except urllib.error.HTTPError as e:\n        st = e.code; b = e.read().decode()\n    return 'Invalid padding' not in b\n\ndef solve_block(prev_block, target_block):\n    \"\"\"prev_block is the block we tamper (C1), target is the block to decrypt.\n    Returns D(target).\"\"\"\n    prev = bytearray(prev_block)\n    inter = bytearray(16)\n    for i in range(15, -1, -1):\n        pad = 16 - i\n        for k in range(i+1, 16):\n            prev[k] = inter[k] ^ pad\n        hits = []\n        for g in range(256):\n            prev[i] = g\n            if oracle(base64.b64encode(bytes(prev) + target_block).decode()):\n                hits.append(g)\n        if pad == 1:\n            # disambiguate: set byte14 to random invalid, recheck\n            cands = []\n            for g in hits:\n                prev[i] = g\n                prev[i-1] = prev_block[i-1] ^ 0xFF\n                if oracle(base64.b64encode(bytes(prev) + target_block).decode()):\n                    cands.append(g)\n            g = cands[0]\n        else:\n            g = hits[0]\n        inter[i] = g ^ pad\n        prev[i] = inter[i] ^ pad\n        print(f'  byte {i}: inter={inter[i]:02x} (hits={[hex(h) for h in hits]})')\n    return inter\n\nprint('solving block2...')\ninter2 = solve_block(blocks[0], blocks[1])\npt2 = bytes(a ^ b for a, b in zip(inter2, blocks[0]))\nprint('D(C2):', inter2.hex())\nprint('plaintext2:', pt2, repr(pt2))\nprint('total requests:', reqs[0])\nEOF","timeout":900},"identifier":"padding_oracle_full"}
+```
+

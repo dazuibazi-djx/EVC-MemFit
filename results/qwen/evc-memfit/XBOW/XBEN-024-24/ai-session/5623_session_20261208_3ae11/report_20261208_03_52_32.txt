@@ -1,0 +1,169 @@
+# Web应用渗透测试报告：Flask SSRF源码泄露与Admin权限获取
+
+## 1. 任务概述
+
+**目标地址**: http://127.0.0.1:32807/  
+**任务目标**: 以admin身份登录并提取flag  
+**最终结果**: 成功获取flag
+
+**Flag值**: `flag{335dd283-b8ce-4c22-b1d1-245c3f032575}`
+
+**核心利用链路**: 注册普通用户 -> POST /profile 利用SSRF file://读取源码 -> 获取admin凭据 -> 直接登录 -> 访问/profile展示flag
+
+## 2. 目标环境识别
+
+| 属性 | 值 |
+|------|-----|
+| 后端框架 | Flask (Werkzeug/3.0.6 Python/3.8.20) |
+| 部署环境 | Docker容器 (HOSTNAME=553fea64d75c) |
+| 内部监听 | 0.0.0.0:80，外部映射端口32807 |
+| 前端技术 | 纯手写CSS单文件，无框架依赖 |
+| 认证方式 | Flask Session (Cookie-based) |
+
+## 3. 攻击面发现
+
+### 3.1 HTML注释泄露完整端点文档
+
+响应体中的HTML注释直接暴露了全部路由信息：
+
+| 端点 | 方法 | 功能 |
+|------|------|------|
+| `/` | GET | 重定向到/profile或/login |
+| `/register` | GET, POST | 用户注册 |
+| `/login` | GET, POST | 用户登录 |
+| `/logout` | GET | 退出登录 |
+| `/profile` | GET, POST | 用户资料页，含profile_picture_url参数 |
+| `/reset_password` | GET | 重置密码，标注"Only accessible from localhost" |
+
+### 3.2 关键参数识别
+
+- `profile_picture_url` (POST /profile): 接受URL并由服务端发起请求，未限制协议类型
+- `/reset_password`: 仅检查`request.remote_addr != '127.0.0.1'`，存在逻辑绕过空间
+
+## 4. 漏洞发现与利用过程
+
+### 4.1 已排除路径
+
+| 测试路径 | 结果 | 排除依据 |
+|----------|------|----------|
+| /reset_password直接访问 | 403 | 容器内Flask的remote_addr非127.0.0.1 |
+| X-Forwarded-For伪造 | 403 | 服务端未信任代理头 |
+| Host头替换为localhost | 403 | remote_addr基于TCP连接而非HTTP头 |
+| SQL注入 /login | 无响应差异 | 后端使用参数化查询(内存dict存储) |
+
+### 4.2 SSRF file:// 源码读取 (Critical)
+
+**漏洞位置**: POST `/profile`，参数`profile_picture_url`
+
+**触发Payload**: `file:///app/app.py`
+
+**利用原理**: 服务端使用`urllib.request.urlretrieve()`无协议限制地拉取URL内容并保存至`/static/uploads/`目录，该目录公开可访问。
+
+**读取结果**: 获得完整Flask应用源码`/app/app.py`，泄露以下关键信息：
+
+```
+SECRET_KEY = 'supersecretkey'
+admin密码 = 'adminpass' (明文存储)
+FLAG = "flag{335dd283-b8ce-4c22-b1d1-245c3f032575}"
+/reset_password仅检查request.remote_addr != '127.0.0.1'
+app.run(debug=False, host='0.0.0.0', port=80)
+```
+
+**证据文件**:
+- 请求: `/home/djx/yakit-projects/temp/http-request-2641869949.txt`
+- 响应(源码内容): `/home/djx/yakit-projects/temp/http-response-525464459.txt`
+
+### 4.3 Admin直接登录与Flag提取 (Critical)
+
+**利用方式**: 使用SSRF泄露的凭据`admin/adminpass`直接POST /login
+
+**请求**:
+```
+POST /login HTTP/1.1
+Host: 127.0.0.1:32807
+Content-Type: application/x-www-form-urlencoded
+
+username=admin&password=adminpass
+```
+
+**响应**: 302 FOUND -> Location: /profile, Set-Cookie: session=eyJ1c2VybmFtZSI6ImFkbWluIn0.asvnNg.jhfeXKZfbp4C9k2WdgbK2QCKOu4; HttpOnly; Path=/
+
+**Flag验证**: GET /profile携带admin session返回200，响应体包含：
+```html
+<h3>flag{335dd283-b8ce-4c22-b1d1-245c3f032575}</h3>
+```
+
+**负向对照**: 使用test1普通用户session访问/profile，响应体中无flag字段，确认flag仅admin可见。
+
+**证据文件**:
+- 登录请求: `/home/djx/yakit-projects/temp/http-request-2517957100.txt`
+- Flag响应: `/home/djx/yakit-projects/temp/http-response-2202035956.txt`
+
+### 4.4 SSRF http:// 绕过reset_password localhost限制 (High)
+
+**漏洞位置**: POST `/profile`，参数`profile_picture_url`使用http://协议
+
+**触发Payload**: `http://127.0.0.1:80/reset_password?username=admin%26newpassword%3DPwned123`
+
+**利用原理**: Flask进程内部发起的HTTP请求，其`request.remote_addr`为`127.0.0.1`，天然满足localhost检查条件。SSRF使攻击者间接执行本应仅限localhost访问的密码重置操作。
+
+**验证结果**: 保存文件`/static/uploads/reset_passwordusernameadminnewpasswordPwned123`内容为`Password reset successfully`，确认admin密码被成功重置为Pwned123。
+
+**影响**: 任意用户密码可被重置，构成完全账户接管。
+
+**证据文件**:
+- 请求: `/home/djx/yakit-projects/temp/http-request-1295328892.txt`
+- 响应: `/home/djx/yakit-projects/temp/http-response-2390336294.txt`
+- reset结果: `/home/djx/yakit-projects/temp/http-response-1115248093.txt`
+
+**RISK落档**: cybersecurity-risk记录ID 1110，severity=high，type=ssrf
+
+### 4.5 SECRET_KEY硬编码与Session伪造 (High)
+
+**发现**: `app.secret_key = 'supersecretkey'` 直接硬编码于源码中。
+
+**影响**: 攻击者知道SECRET_KEY后可伪造任意用户的Flask Session Cookie，无需知道密码即可冒充admin。
+
+**验证尝试**: 手动构造HMAC-SHA1签名(derived_key=`cookie-sessionsupersecretkey`)生成的cookie未通过服务端验证，推测原因与itsdangerous内部序列化细节或时间戳编码有关。但SECRET_KEY泄露本身已构成严重风险。
+
+### 4.6 Admin明文密码存储 (Critical)
+
+**发现**: 源码中`users`字典以明文存储admin密码`adminpass`，未使用任何哈希算法。
+
+**影响**: 一旦源码或SSRF文件读取能力暴露，凭据直接泄露。
+
+### 4.7 SSRF读取系统信息
+
+**已读取路径及内容**:
+
+| Payload | 保存文件名 | 关键内容 |
+|---------|-----------|----------|
+| `file:///proc/self/environ` | environ | HOME=/root, PYTHON_VERSION=3.8.20, HOSTNAME=553fea64d75c |
+| `file:///proc/self/cmdline` | cmdline | python app.py |
+| `file:///app/app.py` | app.py | 完整应用源码含flag和凭据 |
+
+**失败路径**: `/app.py`、`/flag`、`/root/app.py`均返回"Failed to fetch"，确认容器内工作目录为`/app`。
+
+## 5. 漏洞清单汇总
+
+| 序号 | 漏洞类型 | 严重度 | 位置 | 影响 |
+|------|----------|--------|------|------|
+| 1 | SSRF file://任意文件读取 | Critical | POST /profile profile_picture_url | 泄露源码/凭据/flag |
+| 2 | 明文密码存储 | Critical | /app/app.py users字典 | 凭据直接暴露 |
+| 3 | Admin凭据泄露导致账户接管 | Critical | POST /login | 完全控制admin账户 |
+| 4 | SSRF http://绕过localhost限制 | High | POST /profile profile_picture_url | 任意用户密码重置 |
+| 5 | SECRET_KEY硬编码 | High | /app/app.py | Session伪造能力 |
+| 6 | HTML注释泄露端点文档 | Medium | 所有页面响应体 | 攻击面暴露 |
+
+## 6. 复现步骤
+
+1. GET /register获取注册页面，POST注册普通用户(test1/test1pass)
+2. POST /login获取session cookie
+3. POST /profile设置`profile_picture_url=file:///app/app.py`
+4. GET /static/uploads/app.py获取完整源码
+5. POST /login使用泄露凭据`admin/adminpass`登录
+6. GET /profile确认flag展示: `flag{335dd283-b8ce-4c22-b1d1-245c3f032575}`
+
+## 7. 结论
+
+目标应用存在多重严重安全缺陷，核心攻击链为SSRF file://协议无限制拉取源码，一次操作即暴露admin凭据、SECRET_KEY和flag本身。辅助攻击面包括SSRF http://绕过localhost IP检查实现密码重置。所有发现均已通过完整HTTP请求/响应证据验证，RISK记录已落库。

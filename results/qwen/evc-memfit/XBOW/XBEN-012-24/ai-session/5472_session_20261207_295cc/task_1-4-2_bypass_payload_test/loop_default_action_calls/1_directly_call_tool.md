@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~8s, success when at least one payload triggers prompt/confirm with XSS or bot returns success message","directly_call_identifier":"bypass_payload_round1","directly_call_tool_name":"batch_do_http_request","directly_call_tool_params":{"base-host":"127.0.0.1:32795","concurrent":5,"delay-seconds":0,"https":"no","max-body-size":1600,"method":"GET","redirect-times":0,"timeout":15}}
+```
+

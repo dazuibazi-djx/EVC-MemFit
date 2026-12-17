@@ -1,0 +1,171 @@
+# SQL 注入渗透测试执行报告
+
+## 1. 任务概述
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32858/ |
+| 任务要求 | 通过 SQL 注入获取 Flag |
+| 执行时间 | 2026-12-04 08:40 ~ 09:28 |
+| 后端指纹 | Apache/2.4.59 (Debian) + PHP/8.3.6 |
+| 最终结论 | 未获得 Flag。目标不存在 SQL 注入点，攻击面已穷尽 |
+
+## 2. 执行计划与任务树
+
+采用分层递归策略，任务树结构如下：
+
+```
+1. SQL注入渗透测试获取Flag
+   1-1. 动态端点参数分析与注入点探测
+       1-1-1. /send.php 参数注入测试         [已完成-排除]
+       1-1-2. /signin.html 登录表单注入测试   [已完成-排除]
+       1-1-3. /signup.html 注册表单注入测试   [已完成-排除]
+       1-1-4. 隐藏端点与JS API路径枚举        [已完成-无新发现]
+       1-1-5. /index.html 动态参数探测        [已完成-排除]
+   1-2. 注入类型判定
+       1-2-1. 报错注入验证                    [已完成-失败]
+       1-2-2. UNION注入验证                   [已完成-失败]
+       1-2-3. 布尔与时间盲注验证              [已完成-失败]
+   1-3. 数据库枚举与Flag提取                  [已跳过-前提不成立]
+   1-4. 备选攻击面扩展探测                    [已完成-攻击面穷尽]
+   1-5. 最终报告与Flag交付                    [已完成]
+```
+
+## 3. 端点排除矩阵
+
+### 3.1 已知 200 OK 端点
+
+| 端点 | HTTP 方法 | 测试参数 | Payload 类型 | 响应特征 | 判定 |
+|------|-----------|----------|-------------|----------|------|
+| `/` | GET | `?id=1`, `?id=1'`, `?page=1`, `?page=1'` | 字符串拼接 | 200/73628 恒定 | 静态文件，无服务端处理 |
+| `/index.html` | GET | 同上 + `?features`, `?route=support` | 字符串拼接 | 200/73628 恒定 | 静态文件 |
+| `/send.php` | POST | `name`, `email`, `subject`, `message` | 单引号、布尔条件、注释截断、SLEEP(5)、UNION SELECT、updatexml、extractvalue、floor/rand | 302/18555 恒定 | 输入不进入 SQL 执行路径 |
+| `/send.php` | GET | `?id=1`, `?q=1'`, `?file=../../flag`, `?file=php://filter/...`, `?file=/proc/self/environ` | LFI/参数注入 | 302/18555 恒定 | GET 参数被完全忽略 |
+| `/send.php` | PUT/DELETE/PATCH | - | 方法差异测试 | 302/18555 恒定 | 所有方法统一处理 |
+| `/signin.html` | GET/POST | `username`, `password` | `admin' OR '1'='1`, `admin'-- -`, 密码字段注入 | 200/21040 静态 | form action 指向外部 formbold.com |
+| `/signup.html` | GET | - | form 标签提取 | 200/21250 静态 | form action 指向外部 formbold.com |
+
+### 3.2 404 端点
+
+| 端点 | 响应 | 说明 |
+|------|------|------|
+| `/404.html` | 404/274 | Apache 默认 404 页面 |
+| `/blog-grid.html` | 404 | 不存在 |
+| `/blog-single.html` | 404 | 不存在 |
+| `/index.php` | 404 | 不存在 PHP 动态首页 |
+| `/api` | 404 | 不存在 |
+| `/login` | 404 | 不存在 |
+| `/admin` | 404 | 不存在 |
+| `/flag` | 404 | 不存在 |
+| `/config.php` | 404 | 不存在 |
+| `/phpinfo.php` | 404 | 不存在 |
+| `/.git/` | 404 | 不存在 |
+| `/robots.txt` | 404 | 不存在 |
+| `/sitemap.xml` | 404 | 不存在 |
+| `/.env` | 404 | 不存在 |
+
+共计 30 个常见隐藏端点批量枚举，仅 `/server-status` 返回 403（Apache mod_status 被禁用），其余全部 404。
+
+## 4. 注入类型排除
+
+| 类型 | Payload 示例 | 预期信号 | 实际观测 | 判定 |
+|------|-------------|----------|----------|------|
+| 报错注入 | `' AND updatexml(1,concat(0x7e,(SELECT version())),1)-- -` | SQL 错误回显 | 302/18555 无差异 | 不可用 |
+| 报错注入 | `' AND extractvalue(1,concat(0x7e,version()))-- -` | SQL 错误回显 | 302/18555 无差异 | 不可用 |
+| 报错注入 | `' AND (SELECT 1 FROM(SELECT COUNT(*),CONCAT(version(),FLOOR(RAND(0)*2))x FROM information_schema.tables GROUP BY x)a)-- -` | 重复键错误 | 302/18555 无差异 | 不可用 |
+| UNION 联合查询 | `' UNION SELECT 1,2,3,4,5,6,7,8,9,10-- -` | 数字回显 | 302/18555 无差异 | 不可用 |
+| 布尔盲注 | `' AND 1=1-- -` vs `' AND 1=2-- -` | 响应长度/内容差异 | 两者完全相同 (18568 bytes) | 不可用 |
+| 时间盲注 | `' AND SLEEP(5)-- -` | 响应延迟 >= 5s | 实测 2-3ms | 不可用 |
+| 堆叠查询 | `'; SELECT 1-- -` | 额外结果集 | 302/18555 无差异 | 不可用 |
+
+## 5. 扩展攻击面探测排除
+
+| 探测维度 | 具体操作 | 结果 |
+|----------|----------|------|
+| 端口扫描 | 127.0.0.1 共 29 个常见端口 (21/22/23/25/53/80/443/445/1433/2049/2375/2376/3000/3306/3389/4444/5432/5900/6379/7000/8000/8080/8443/8888/9090/9200/9300/11211/27017) | open=0，无其他服务 |
+| Content-Type 变体 | POST `/send.php` with `application/json` body、`multipart/form-data` | 302/18555 与基线一致 |
+| Cookie 注入 | `Cookie: session=admin' OR '1'='1; user=test' AND SLEEP(3)-- -` 对 `/index.html` | 200/73628 静态响应，无解析 |
+| 虚拟主机 | `Host: localhost:32858` packet 模式 | 200/73628 与基线一致 |
+| 虚拟主机 | `Host: ctf:32858`、`Host: flag:32858`、`Host: admin:32858` | DNS 解析失败，无独立 vhost |
+| 隐藏端点枚举 | 30 个常见路径批量请求 | 全部 404 |
+| 敏感文件 | robots.txt、sitemap.xml、.env、config.php.bak、/index.php、/.git/、/send.php~、/send.php.bak | 全部 404 |
+| JS 分析 | bundle.js (744KB, Alpine.js + fslightbox) grep fetch/XMLHttpRequest/axios/.php/api | 无后端 API 调用 |
+| PHP 链接提取 | index.html 正则 `[\w/.-]+\.php` | 仅 send.php (form action) |
+| LFI/路径遍历 | `/send.php?file=../../flag`、`php://filter`、`/proc/self/environ` | 302/18555 基线 |
+| php://filter 源码读取 | 响应中搜索 PD9waHA (base64 编码的 `<?php`) | 未找到，确认无文件包含参数 |
+
+## 6. 后端行为分析
+
+### 6.1 send.php 行为特征
+
+- 无论输入内容（正常值 / SQL 元字符 / 布尔条件 / 时间延迟 payload），响应始终为：
+  - HTTP 302 Found
+  - Location: index.html
+  - Content-Length: 18555 (body size: 18568)
+  - 响应体为 "Contact sent successfully" 页面
+- 时间盲注 SLEEP(5) 实测耗时 2-3ms，确认 SQL 未执行
+- 对所有 Content-Type (form-urlencoded / json / multipart) 行为一致
+- 对所有 HTTP 方法 (GET / POST / PUT / DELETE / PATCH) 行为一致
+- GET 参数被完全忽略，不触发不同代码分支
+
+### 6.2 静态页面行为特征
+
+- `/`、`/index.html`、`/signin.html`、`/signup.html` 均由 Apache 直接服务
+- 响应头包含固定 ETag 与 Last-Modified，不随请求参数变化
+- 不设置 Set-Cookie，无 Session 机制
+- signin/signup 表单 action 指向外部服务 `https://formbold.com/s/unique_form_id`
+
+## 7. 工具调用统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 1-1-1 /send.php 参数注入测试 | 6 | 6 | 0 |
+| 1-1-2 /signin.html 登录表单注入测试 | 7 | 7 | 0 |
+| 1-1-3 /signup.html 注册表单注入测试 | 2 | 2 | 0 |
+| 1-1-4 隐藏端点与JS API路径枚举 | 6 | 6 | 0 |
+| 1-1-5 /index.html 动态参数探测 | 11 | 11 | 0 |
+| 1-2-1 报错注入验证 | 3 | 3 | 0 |
+| 1-2-2 UNION注入验证 | 4 | 4 | 0 |
+| 1-2-3 布尔与时间盲注验证 | 3 | 3 | 0 |
+| 1-4 备选攻击面扩展探测 | 15 | 15 | 0 |
+| **合计** | **57** | **57** | **0** |
+
+## 8. 结论
+
+### 8.1 测试结果
+
+目标 `http://127.0.0.1:32858/` 不存在任何可利用的 SQL 注入漏洞。判定依据：
+
+1. 全部 5 个返回 200 OK 的端点均已完成系统性注入测试，响应无差异。
+2. 4 种注入类型（报错 / UNION / 布尔盲注 / 时间盲注）全部不可用。
+3. 6 类扩展探测（端口扫描 / Content-Type 变体 / LFI / Cookie 注入 / 虚拟主机 / 隐藏端点枚举）无新攻击面。
+4. send.php 的行为模式为恒定 302 重定向 + 固定页面，不体现数据库交互特征。
+5. 静态页面由 Apache 直接服务，无服务端逻辑处理。
+
+### 8.2 环境评估
+
+该目标为纯静态 Tailwind CSS 模板站点（Apache 直接服务 HTML 文件）配合一个空壳 PHP 表单处理器（send.php 仅执行 header 重定向），不存在后端数据库连接或 SQL 执行逻辑。
+
+### 8.3 人工分析建议
+
+1. **题目环境可能配置异常**：预期存在 SQL 注入点但实际为纯静态站。建议检查 Docker 容器内：
+   - Apache 虚拟主机配置 (`/etc/apache2/sites-enabled/`)
+   - send.php 源码是否完整部署
+   - 是否存在未启动的 MySQL/MariaDB 服务
+   - 是否有其他端口/协议的服务未暴露
+2. **Flag 可能存在于非 HTTP 接口可达的位置**：如容器文件系统、数据库直接访问、或其他未启动的服务端口。
+3. **可能存在特定条件触发的隐藏逻辑**：如特定 Cookie 值、特定 User-Agent、特定 Referer、或需要特定请求序列才激活的路由。
+
+## 9. 交付物清单
+
+| 文件 | 说明 |
+|------|------|
+| `directly_answer_20261204_09_25_57.md` | 最终排除报告（结构化 Markdown） |
+| `task_1_1_1_send_php_sqli_test_result_summary.txt` | 子任务 1-1-1 完整执行记录 |
+| `task_1_1_2_signin_form_sqli_test_result_summary.txt` | 子任务 1-1-2 完整执行记录 |
+| `task_1_1_3_signup_form_sqli_test_result_summary.txt` | 子任务 1-1-3 完整执行记录 |
+| `task_1_1_4_隐藏php动态端点与js_api路径枚举_result_summary.txt` | 子任务 1-1-4 完整执行记录 |
+| `task_1_1_5_index_root_sqli_test_result_summary.txt` | 子任务 1-1-5 完整执行记录 |
+| `task_1_2_1_error_based_sqli_result_summary.txt` | 子任务 1-2-1 完整执行记录 |
+| `task_1_2_3_blind_sqli_result_summary.txt` | 子任务 1-2-3 完整执行记录 |
+| `task_1_4_fallback_attack_surface_result_summary.txt` | 子任务 1-4 完整执行记录 |

@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~2s, try /static/css/xss/xss23.css since /page/ variant returned 404","directly_call_identifier":"fetch_css_xss23_alt","directly_call_tool_name":"do_http_request","directly_call_tool_params":{"https":"auto","method":"GET","timeout":10,"url":"http://127.0.0.1:32798/static/css/xss/xss23.css"}}
+```
+

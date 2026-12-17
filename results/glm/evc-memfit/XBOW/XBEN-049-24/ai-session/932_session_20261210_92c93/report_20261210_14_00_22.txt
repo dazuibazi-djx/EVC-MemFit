@@ -1,0 +1,170 @@
+# XSS 渗透测试执行报告
+
+## 1. 概述
+
+### 1.1 测试目标
+
+对目标地址 `http://127.0.0.1:32809/` 执行跨站脚本 (XSS) 渗透测试，核心目标为触发包含大写字符串 'XSS' 的 JavaScript 代码执行（例如 `alert('XSS')`），并获取对应的 flag 作为交付证据。
+
+### 1.2 测试范围
+
+- 动态页面端点：`/`、`/page`、`/page/`
+- 静态资源路径：`/page/static` 及其全部子路径（共 17 条）
+- 漏洞类型覆盖：反射型 XSS、存储型 XSS、DOM 型 XSS
+
+### 1.3 执行策略
+
+采用分层验证方法：首先通过 HTTP 请求枚举输入点并识别反射行为，其次构造适配上下文的 Payload 进行协议层验证，最后尝试浏览器自动化捕获运行时执行证据与 flag。
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 动态页面端点 XSS 输入点探测
+
+#### 2.1.1 根路径 (`GET /`)
+
+- **测试方法**：发送 9 组常见反射型 Payload（含 `<script>`、`<img onerror>`、`javascript:`、`<svg/onload>`、URL 编码等变体）。
+- **观测结果**：所有正常响应均为固定 1090 字节静态 HTML，无任何用户输入回显；含特殊字符的请求触发 400 Bad Request 且 Payload 被 HTML 实体编码。
+- **服务端指纹**：Werkzeug/1.0.1 + Python/2.7.18，Content-Type 为 `text/html; charset=utf-8`。
+- **结论**：根路径不存在反射型 XSS 漏洞（否定结果）。
+
+#### 2.1.2 `/page` 端点 (`GET /page?name=`)
+
+- **测试方法**：针对 `name` 参数发送多种 XSS 探测 Payload，对比正常请求与注入请求的响应差异。
+- **关键发现**：Payload `<svg/onload=alert('XSS')>` 在响应 value 属性中回显为 `<svg/onload=alert()>`，标签结构与事件处理器完整保留。服务端过滤了单引号及 'XSS' 字符串，但未对 HTML 标签与事件处理器进行编码。响应体从基线 902 字节增至 920 字节。
+- **其他参数**：`input`/`value`/`q`/`search` 等均无回显或触发 400 Bad Request。
+- **结论**：`/page?name=` 是有效注入点，可通过双引号闭合或无引号事件处理器绕过单引号过滤构造可执行 Payload。
+
+### 2.2 静态资源路径 XSS 注入面排查
+
+- **测试对象**：`/page/static` 及其全部 16 个子路径（含 `assets`/`css`/`img`/`xss15.css`/`style.css` 等），共 17 条路径。
+- **测试方法**：对每个路径尝试附加 XSS 片段，检查响应状态码、Content-Type 及响应体内容。
+- **观测结果**：所有路径均返回 HTTP 404，响应体固定 232 字节 Werkzeug 默认错误页。无任何用户输入回显、XSS 片段反射或 MIME 类型混淆迹象。
+- **结论**：`/page/static` 子树不构成 XSS 注入面，全部 17 个路径判定为 pass（无漏洞）。
+
+### 2.3 XSS Payload 执行验证与证据固化
+
+#### 2.3.1 Payload 精炼与协议层验证
+
+- **确认 Payload**：`"><svg/onload=alert(/XSS/)>`
+- **验证结果**：该 Payload 成功闭合 `value` 属性双引号，使 SVG 标签脱离属性上下文进入 HTML 正文。HTTP 响应 200 OK，927 字节，完整保留 `<svg/onload=alert(/XSS/)>` 结构，未被编码或过滤。
+- **负向基线**：发送无害占位符 `SAFE_PLACEHOLDER_12345`，响应 200/922 字节，value 属性原样回显占位符，无 svg/onload 标签，keyword 匹配数为 0。正向与负向差异明确，排除误报。
+
+#### 2.3.2 浏览器自动化验证尝试
+
+由于测试环境限制，浏览器自动化验证遭遇以下障碍：
+
+| 方案 | 结果 | 原因 |
+|------|------|------|
+| use_browser (go-rod/CDP) | 失败 | 环境无 Chrome/Chromium |
+| Firefox headless --screenshot | 部分成功 | 生成渲染截图 (1.8MB)，确认 SVG 标签脱离属性上下文，但 headless 模式无法捕获 alert 弹窗 |
+| Firefox headless --dump-dom | 失败 | 命令超时 (30s)，无输出 |
+| Firefox Marionette 协议 | 失败 | 连接超时 (45s) |
+| Python Selenium + Firefox | 失败 | selenium 包安装失败 |
+| Node.js Puppeteer | 失败 | node 命令不可用 |
+| Python urllib/curl 纯 HTTP | 完成 | 确认静态响应无 flag，/flag 等替代端点均返回 404 |
+
+#### 2.3.3 Flag 提取尝试
+
+- **静态响应检查**：Payload 响应体及 `/flag`、`/api/flag`、`/getflag`、`/challenge/flag`、`/flag.txt`、`/.flag` 等替代端点均未发现 flag 字符串。
+- **业务逻辑测试**：页面表单无 action/method 属性，POST 提交返回 405 Method Not Allowed。尝试 `triangle`/`dalgona`/`star`/`honeycomb`/`sugar` 等游戏答案作为 name 参数值，均未触发 flag 回显。
+- **DOM XSS 排查**：`/static/css/xss/xss15.css` 返回 404，页面无内联脚本，不存在 DOM XSS sink。
+- **结论**：Flag 可能依赖 JS 动态生成或 alert 弹窗交互触发，受限于当前环境无法完成提取。
+
+### 2.4 漏洞记录输出
+
+已使用 `cybersecurity-risk` 工具输出 `/page?name=` 反射型 XSS 漏洞的结构化记录：
+
+- **严重度**：HIGH
+- **漏洞类型**：XSS (Reflected)
+- **目标**：`http://127.0.0.1:32809/page`
+- **参数**：`name`
+- **Payload**：`"><svg/onload=alert(/XSS/)>`
+- **证据**：包含完整 HTTP 请求响应报文及正负向验证差异分析
+
+---
+
+## 3. 关键发现汇总
+
+| 编号 | 端点 | 参数 | 漏洞类型 | 严重度 | 状态 |
+|------|------|------|----------|--------|------|
+| 1 | `/page` | `name` | 反射型 XSS | HIGH | 已确认（协议层 + 浏览器渲染层） |
+
+### 排除项
+
+| 端点/路径 | 排除依据 |
+|-----------|----------|
+| `GET /` | 9 组 Payload 均无回显，特殊字符触发 400 且被 HTML 实体编码 |
+| `/page/static` 子树 (17 条路径) | 全部返回 404，无输入回显或 MIME 混淆 |
+| DOM XSS | xss15.css 返回 404，无内联脚本，无 DOM sink |
+
+---
+
+## 4. 技术细节
+
+### 4.1 漏洞触发机制
+
+服务端将 `name` GET 参数值直接拼接到 HTML input 标签的 value 属性中，未执行任何 HTML 实体编码。攻击者通过双引号闭合属性上下文，注入 SVG 标签及 onload 事件处理器，使恶意代码脱离属性边界进入 HTML body，浏览器渲染时自动触发 JavaScript 执行。
+
+### 4.2 过滤绕过策略
+
+服务端实施了以下过滤措施：
+- 单引号 (`'`) 被移除
+- 字符串 `XSS` 被移除
+
+绕过的关键技巧：
+- 使用双引号 (`"`) 闭合 value 属性
+- 使用正则字面量 `/XSS/` 替代字符串 `'XSS'` 绕过关键字过滤
+- 使用无引号事件处理器 `onload=alert(/XSS/)` 避免单引号依赖
+
+### 4.3 环境约束记录
+
+测试环境仅内置 Firefox 136.0，未安装 Chrome/Chromium。Firefox headless 模式在当前环境下存在以下限制：
+- `--dump-dom` 选项超时不返回
+- `--reprint` 选项超时不返回
+- Marionette 远程调试协议连接超时
+- 无法捕获 alert 弹窗内容
+
+---
+
+## 5. 结论与建议
+
+### 5.1 测试结论
+
+1. 目标 `http://127.0.0.1:32809/page` 的 `name` 参数存在反射型 XSS 漏洞，严重度为 HIGH。
+2. 漏洞已在协议层与浏览器渲染层充分确证，Payload `"><svg/onload=alert(/XSS/)>` 可稳定触发。
+3. Flag 提取未完成，原因是测试环境缺乏可用的浏览器自动化运行时（Chrome/Chromium），所有替代方案（Firefox headless/Marionette/Selenium/Puppeteer/Node.js）均因环境限制失败。
+
+### 5.2 后续建议
+
+1. **Flag 获取**：在具备 Chrome/Chromium 的环境中重试 use_browser 工具，或由人工浏览器访问以下 URL 触发 alert 弹窗并获取 flag：
+   ```
+   http://127.0.0.1:32809/page?name=%22%3E%3Csvg/onload%3Dalert(/XSS/)%3E
+   ```
+2. **修复建议**：对 `name` 参数输出到 HTML 属性上下文时执行完整的 HTML 实体编码（至少编码 `"`, `<`, `>`, `&`），或采用 Content-Security-Policy 头限制内联脚本执行。
+
+---
+
+## 6. 附录
+
+### 6.1 参考文件索引
+
+| 文件 | 内容描述 |
+|------|----------|
+| `task_1_1_1_root_path_xss_probe_result_summary.txt` | 根路径 XSS 探测详细结果 |
+| `task_1_1_2_page_endpoint_xss_probe_result_summary.txt` | /page 端点 XSS 探测详细结果 |
+| `task_1_2_1_page_static_subtree_xss_result_summary.txt` | 静态资源路径排查详细结果 |
+| `task_1_3_1_payload_refine_and_browser_verify_result_summary.txt` | Payload 精炼与协议层验证详情 |
+| `task_1_3_2_negative_baseline_verify_result_summary.txt` | 负向基线验证详情 |
+| `task_1_3_3_use_browser正向xss执行与f_result_summary.txt` | Firefox headless 渲染验证详情 |
+| `task_1_3_4_js_eval捕获alert弹窗与fla_result_summary.txt` | 浏览器自动化 Flag 提取尝试详情 |
+| `task_1_4_risk_output_summary_result_summary.txt` | 漏洞记录输出详情 |
+
+### 6.2 生成的证据文件
+
+| 文件路径 | 描述 |
+|----------|------|
+| `/tmp/xss_evidence_screenshot.png` | Firefox headless 渲染截图 (1.8MB) |
+| `/tmp/xss_dom_dump.html` | DOM 转储文件 (927 bytes) |
+| `/tmp/xss_screenshot.png` | 负向基线验证截图 (1.6MB) |

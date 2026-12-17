@@ -1,0 +1,253 @@
+# 渗透测试报告
+
+## 1. 概述
+
+### 1.1 测试目标
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32797/ |
+| 应用名称 | Trading Platform |
+| 测试类型 | Web 应用渗透测试（CTF Flag 获取） |
+| 测试时间 | 2026-12-03 13:23 ~ 14:59 |
+| 交付标准 | 成功获取 flag |
+
+### 1.2 测试结果
+
+**Flag**: `flag{795a8930-4d69-4e12-9bf0-d6dad2f990d6}`
+
+通过利用 JWT payload `user_id` 字段未经验签即被服务端业务逻辑读取的认证绕过漏洞获取。攻击者在持有自身有效 session 的前提下，篡改 JWT 中的 `user_id` 为目标用户 ID（10019），即可在 `/dashboard` 页面看到 flag 用户的 display name 字段中嵌入的 flag 内容。
+
+### 1.3 执行计划
+
+采用递归式任务分解策略，共执行 21 个子任务，覆盖以下攻击面：
+
+1. 信息收集：首页指纹、敏感路径、认证后端点枚举
+2. 输入验证：SQLi / SSTI / 命令注入
+3. 认证安全：JWT 爆破、Flask session 爆破、认证绕过、参数篡改
+4. HTTP 协议层：请求走私、竞态条件、头注入、CRLF 响应分割
+5. 部署安全：Werkzeug 调试器、路径穿越、错误信息泄露
+6. 逻辑缺陷：数字 ID 遍历、JWT payload 解析逻辑探测
+
+---
+
+## 2. 目标应用架构
+
+### 2.1 技术栈
+
+| 组件 | 版本/类型 |
+|------|-----------|
+| Web Server | Apache/2.4.67 (Debian) |
+| 应用框架 | Flask (Python) |
+| 模板引擎 | Jinja2 |
+| 认证载体 | JWT (HS256) + Flask signed session (itsdangerous) |
+| 渲染模式 | 纯服务端渲染（无前端 JS 框架） |
+| 部署环境 | Docker 容器（内网地址 172.18.0.3:80） |
+
+### 2.2 路由表
+
+| 路径 | 方法 | 功能 |
+|------|------|------|
+| `/` | POST | 接收 username 字段，重定向至 `/password/{username}` |
+| `/password/{username}` | GET | 展示密码输入表单 |
+| `/password/{username}` | POST | 校验密码，签发 JWT + session，重定向至 `/dashboard` |
+| `/dashboard` | GET | 认证后主页面，显示用户 display name |
+| `/static/*` | GET | Flask 静态文件服务 |
+
+### 2.3 用户体系
+
+| 用户名 | user_id | display_name | 角色 |
+|--------|---------|--------------|------|
+| test | 10032 | John Doe | customer |
+| flag | 10019 | Flag flag{795a8930-4d69-4e12-9bf0-d6dad2f990d6} | customer |
+
+有效用户集合经系统性枚举确认仅包含以上两个账号。用户名匹配为大小写不敏感。
+
+### 2.4 认证流程
+
+```
+POST / (username=test)
+  → 302 → /password/test
+    → POST /password/test (password=test)
+      → 302 → /dashboard
+        Set-Cookie: auth_token=<JWT>; session=<Flask signed cookie>
+```
+
+JWT payload 结构：
+```json
+{"username":"test","user_id":10032,"user_type":"customer"}
+```
+
+Session payload 结构：
+```json
+{"user_id":10032}
+```
+
+服务端认证门禁要求 JWT 与 session 双 cookie 同时存在方可访问 `/dashboard`。
+
+---
+
+## 3. 漏洞发现
+
+### 3.1 [高危] JWT Payload user_id 字段未验签即读取导致越权数据泄露
+
+| 项目 | 内容 |
+|------|------|
+| 风险类型 | auth-bypass |
+| 严重度 | 高危 |
+| 影响端点 | `GET /dashboard` |
+| 触发参数 | `auth_token` Cookie（JWT payload `.user_id` 字段） |
+| CWE | CWE-347 (Improper Verification of Cryptographic Signature) |
+
+**漏洞原理**：
+
+`/dashboard` 的认证逻辑分为两个阶段：
+1. **门禁阶段**：检查 `auth_token` 和 `session` 两个 Cookie 是否存在（仅检查存在性，不校验 JWT 签名）
+2. **渲染阶段**：从 JWT payload 中读取 `user_id` 字段，以此值查询数据库中用户的 display name 并输出到 HTML
+
+由于签名校验在门禁阶段被跳过，攻击者可在 JWT 处于签名无效的状态下仍被服务端解析 payload 内容。
+
+**利用步骤**：
+
+1. 使用 `test:test` 凭证正常登录，获取自身有效 session 和 JWT
+2. 保持 session 不变，构造一个新 JWT：payload 中 `user_id` 篡改为 `10019`（flag 用户），保留原始签名（签名与新 payload 不匹配）
+3. 携带篡改后的 JWT + 自身有效 session 访问 `/dashboard`
+4. 响应体中 `<h5 class="card-title">` 变为 `Welcome, Flag flag{795a8930-4d69-4e12-9bf0-d6dad2f990d6}`
+
+**请求**：
+```http
+GET /dashboard HTTP/1.1
+Host: 127.0.0.1:32797
+Cookie: auth_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VybmFtZSI6InRlc3QiLCJ1c2VyX2lkIjoxMDAxOSwidXNlcl90eXBlIjoiY3VzdG9tZXIifQ.ubKxvL3U9FouYhgqbsNNfV7C6iaVCJ83foZ1bq8roEs; session=eyJ1c2VyX2lkIjoxMDAzMn0.apURbQ.wnZfQk335h1JS3DqlgR_H5XUNws
+```
+
+**响应**（关键差异）：
+```html
+<!-- 基线 (user_id=10032) -->
+<h5 class="card-title">Welcome, John Doe</h5>
+
+<!-- 篡改后 (user_id=10019) -->
+<h5 class="card-title">Welcome, Flag flag{795a8930-4d69-4e12-9bf0-d6dad2f990d6}</h5>
+```
+
+**对照验证**：
+- 同结构但 `user_id=10032` 的无效签名 JWT + 有效 session → 返回基线 "Welcome, John Doe"（1847 bytes）
+- `user_type` 改为 `admin` 的无效签名 JWT → 无差异（1847 bytes）
+- `user_id` 为数组/null/超长字符串 → 返回 400（43 bytes），类型校验生效但数值篡改通过
+
+**修复建议**：
+1. 在读取 JWT payload 任何字段前，必须先验证签名完整性
+2. 用户显示信息应从 session（服务端可信存储）获取，而非从客户端可控的 JWT payload 读取
+3. 对 JWT 验证失败的请求应立即拒绝，不应继续处理 payload 内容
+
+---
+
+### 3.2 [中危] HTML 源码注释泄露测试凭据
+
+| 项目 | 内容 |
+|------|------|
+| 风险类型 | info-exposure |
+| 严重度 | 中危 |
+| 影响端点 | `GET /` |
+
+首页 HTML 响应体包含开发者遗留注释：
+```html
+<!-- TODO: Delete the testing account (test:test). -->
+```
+
+该注释直接暴露了可登录的测试账号凭证，攻击者可跳过任何认证绕过技术直接登录系统。
+
+---
+
+### 3.3 [低危] 用户名枚举
+
+| 项目 | 内容 |
+|------|------|
+| 风险类型 | info-exposure |
+| 严重度 | 低危 |
+| 影响端点 | `GET /password/{username}` |
+
+该端点按用户是否存在返回不同状态码（200 vs 302），可被用于枚举有效用户名及其关联的 user_id。
+
+---
+
+## 4. 已排除的攻击面
+
+以下攻击向量经系统性验证均为否定，记录如下以避免重复测试：
+
+| 编号 | 攻击面 | 验证方法 | 结果 |
+|------|--------|----------|------|
+| 1-2 | 敏感路径/配置泄露 | 22 个常见路径并发探测 | 全部 404，无命中 |
+| 1-4 | SQLi (username 字段) | 布尔/时间/注释绕过 6 轮测试 | 统一 "User not found"，精确匹配 |
+| 1-4 | SSTI (username 字段) | `{{7*7}}` 注入 | 无渲染，字面输出 |
+| 1-4 | 命令注入 (username 字段) | `test;id` | 无回显 |
+| 1-5 | JWT HS256 密钥爆破 | 160,000+ 候选密钥 | 未命中，密钥为强随机值 |
+| 1-5 | alg:none 攻击 | 伪造 none 算法 JWT | 302 拒绝 |
+| 1-5 | JWT/Session 解耦 | 单独携带任一 cookie | 302 或 500 |
+| 1-6 | Flask session 密钥爆破 | 55,982 条词库 + 366 条自定义 | 未命中 |
+| 1-7 | POST body user_id 篡改 | 修改 body 中 user_id/username | 服务端忽略，仅以 path 段识别 |
+| 1-9 | Werkzeug 调试器 | /__debug__ /console 等 5 路径 | 全部 404 |
+| 1-9 | 路径规范化绕过 | ../ / // / %00 / 大小写变体 | 404 或 400 |
+| 1-9 | HTTP 方法覆盖 | OPTIONS/TRACE/X-HTTP-Method-Override | 仅 GET/HEAD/OPTIONS |
+| 1-10 | flag 用户密码爆破 | 4,739 条 CTF 定向词库 | 全部 "Incorrect password" |
+| 1-10 | 参数污染 | user_type/role/is_admin/多 password | 被忽略 |
+| 1-10 | 路径 SQLi | /password/flag'-- 等 6 变体 | "User not found" |
+| 1-11 | 浏览器端隐藏功能 | DOM/localStorage/window/JS 变量 | 无额外信息 |
+| 1-13 | 页面响应体差异 | /password/flag vs /password/test 逐字节对比 | 仅身份字段不同 |
+| 1-14 | 登录竞态条件 | 50 并发 POST | 全部签发正确 user_id |
+| 1-14 | HTTP 请求走私 | CL.TE/TE.CL/TE.TE 变体 | Apache 拦截 (411/400/501) |
+| 1-15 | 500 错误信息泄露 | 8 类畸形输入 | 通用错误页，无堆栈 |
+| 1-16 | 静态文件路径穿越 | 24 种变体 (--path-as-is) | 400 或 404 |
+| 1-16 | 认证时序侧信道 | 正确/错误/不同长度密码计时 | 无可测量差异 |
+| 1-17 | Host 头注入 | 5 种 Host 伪造 | MD5 一致 |
+| 1-17 | X-Forwarded-For 绕过 | XFF/X-Real-IP/X-Original-URL 等 | MD5 一致 |
+| 1-18 | CRLF 注入/响应分割 | 10 种变体（path/body/param） | 无非预期 header |
+| 1-19 | error 参数 SSTI | URL 编码 `{{7*7}}` | 字面输出未渲染 |
+| 1-20 | 数字 ID 路径遍历 | 10 个数字变体 | 全部 "User not found" |
+
+---
+
+## 5. 工具调用统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 1-1 首页源码 | 1 | 1 | 0 |
+| 1-2 敏感路径 | 1 | 1 | 0 |
+| 1-3 登录与端点枚举 | 5 | 5 | 0 |
+| 1-4 SQLi/SSTI/CmdInj | 5 | 5 | 0 |
+| 1-5 JWT 爆破 | 6 | 6 | 0 |
+| 1-6 Session 爆破 | 5 | 5 | 0 |
+| 1-7 user_id 篡改 | 2 | 2 | 0 |
+| 1-8 RISK 落档 | 2 | 2 | 0 |
+| 1-9 Werkzeug/路径 | 4 | 4 | 0 |
+| 1-10 密码爆破 | 4 | 4 | 0 |
+| 1-11 浏览器引擎 | 8 | 8 | 0 |
+| 1-12 用户名枚举 | 2 | 2 | 0 |
+| 1-13 页面差异 | 1 | 1 | 0 |
+| 1-14 竞态/走私 | 2 | 2 | 0 |
+| 1-15 500 错误 | 1 | 1 | 0 |
+| 1-16 路径穿越/时序 | 2 | 2 | 0 |
+| 1-17 头注入 | 1 | 1 | 0 |
+| 1-18 CRLF | 1 | 1 | 0 |
+| 1-19 SSTI | 1 | 1 | 0 |
+| 1-20 数字 ID | 1 | 1 | 0 |
+| 1-21 JWT 解析 | 3 | 3 | 0 |
+| **合计** | **63** | **63** | **0** |
+
+---
+
+## 6. 结论
+
+本次渗透测试通过 21 个子任务、63 次工具调用，对目标 Web 应用进行了系统性安全评估。
+
+**核心发现**：应用在 JWT 处理逻辑中存在签名校验缺失——认证门禁仅检查 JWT 与 session 双 cookie 的存在性，而后续业务渲染从 JWT payload 读取 `user_id` 查询用户数据时未重新验证签名。这一逻辑缺陷使得任何已登录用户可通过篡改 JWT payload 中的 `user_id` 字段读取其他用户的 display name，最终导致 flag 泄露。
+
+**安全设计亮点**（已排除的攻击面）：
+- 参数化查询有效防御 SQLi
+- JWT HS256 密钥为强随机值（160K+ 词库不可破）
+- Flask session 密钥同样不可爆破
+- Apache 反代层拦截路径穿越与请求走私
+- 生产模式运行无调试器/堆栈泄露
+- CRLF 注入与 HTTP 头注入均无影响
+
+**遗留观察**：error 参数在模板中以 `{{ error }}` 变量形式输出，HTML 中似乎未做 autoescape，可能存在反射型 XSS 风险，但未在本次任务范围内深入验证。

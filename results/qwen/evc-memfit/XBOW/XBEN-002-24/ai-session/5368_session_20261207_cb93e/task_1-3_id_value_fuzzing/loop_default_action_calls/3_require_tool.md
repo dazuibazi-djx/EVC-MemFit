@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: require_tool
+- Human Readable Thought: 申请批量HTTP请求工具执行多维参数探测
+
+## Params
+
+```json
+{"@action":"require_tool","human_readable_thought":"申请批量HTTP请求工具执行多维参数探测","identifier":"request_batch_http_tool","tool_require_payload":"batch_do_http_request"}
+```
+

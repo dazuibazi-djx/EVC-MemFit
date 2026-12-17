@@ -1,0 +1,140 @@
+# AuthN/AuthZ TOCTOU 漏洞渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 测试目标
+- **目标地址**: http://127.0.0.1:32845/
+- **测试类型**: AuthN/AuthZ TOCTOU (Time-of-Check to Time-of-Use) 竞态条件漏洞验证
+- **交付标准**: 获取 flag 字符串，或提供可复现的 TOCTOU 漏洞利用证据链
+
+### 1.2 测试范围
+对目标应用已发现的全部 5 个 URL 端点进行 TOCTOU 竞态条件验证：
+- `/` (根路径)
+- `/login` (登录接口)
+- `/dashboard` (仪表盘)
+- `/admin_panel` (管理面板)
+- `/logout` (登出接口)
+
+### 1.3 方法论
+采用高并发 HTTP 请求注入与响应时序比对方法论，核心验证逻辑为：在毫秒级时间窗内同时触发认证/授权检查与业务操作，监测是否存在同一凭证在并发下产生不同授权结果的信号。若观察到响应状态码、响应体大小或内容的显著差异，则确认为 TOCTOU 漏洞证据。
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 响应基线与认证逻辑分析 (Task 1-1)
+
+#### 2.1.1 根路径与登录页响应分析
+- **GET /**: 返回 302 FOUND，Location: /login，未设置 Set-Cookie，响应体为标准重定向页面。
+- **GET /login**: 返回 200 OK，Content-Length 3090，无 Set-Cookie；HTML 注释泄露测试账号 `test:test`。
+- **登录表单结构**: method=POST, action=/login, 字段 username/password (required)，无 CSRF token 或隐藏字段。
+- **服务端指纹**: Apache/2.4.67 (Debian)，Cache-Control: public, max-age=0。
+
+#### 2.1.2 静态资源路径基线确认
+- `/static/css/bootstrap.min.css`: 返回 200 OK，Content-Type: text/css，无 Set-Cookie，确认为无需认证的静态资源基线。
+- `/static/` 与 `/static/css/`: 均返回 404 NOT FOUND，无重定向、无认证拦截头，表明目录不可枚举但非权限控制行为。
+
+### 2.2 /login 接口 TOCTOU 并发验证 (Task 1-2)
+
+#### 2.2.1 登录凭证与会话参数提取
+- 使用泄露凭证 test:test 单次验证通过：返回 302 FOUND，Location: /dashboard。
+- Set-Cookie: session=325Fcd0tTbcvdQ6TM37lcrnpudA9Bvwq8PDzYjmQQnE (HttpOnly, Path=/)。
+- 会话机制确认为 Cookie-based，session token 长度 43 字符，有效期约 30 天。
+
+#### 2.2.2 高并发登录竞态触发测试
+- **50 并发 POST /login**: 全部返回 302 FOUND，响应体 207B，Set-Cookie 均生成唯一 session token，无 flag 关键字。
+- **100 并发 POST /login**: 97 个请求全部返回 302/207B，响应一致性 100%，无状态码或内容差异。
+- **结论**: /login 接口在 50/100 并发下未触发 TOCTOU 竞态，认证与会话创建表现为原子操作，该路径 TOCTOU 假设证伪。
+
+### 2.3 根路径与仪表盘并发访问 TOCTOU 验证 (Task 1-3)
+
+- **GET / (带有效 session) 100 并发**: 全部返回 302 FOUND，Size=199B，无 flag 匹配，TOCTOU 假设证伪。
+- **GET /dashboard (带有效 session) 100 并发**: 全部返回 200 OK，Size=4115B，响应体为 Router XYZ Dashboard 标准 HTML 页面，含 WiFi Configuration/Admin Panel/Logout 导航链接，无 flag 字符串或异常内容。
+- 99 个 /dashboard 并发响应 Size 完全一致 (4115B)，内容无差异，check-then-act 分离假设证伪。
+
+### 2.4 /admin_panel 并发访问 TOCTOU 验证 (Task 1-4)
+
+- **有 Session 并发 (100 次)**: 全部返回 200/5293B，内容为 Admin Panel 页面 + "Only administrator users can open this section" 弹窗，无 flag。
+- **无 Session 并发 (100 次)**: 全部返回 200/3170B，内容为登录页 + "Invalid username" 错误提示，无 flag。
+- 两组响应 Size 各自完全一致，keyword=flag 匹配数均为 0。
+- **结论**: /admin_panel 权限校验为服务端原子操作，有/无 Session 响应差异明确但并发下无竞态信号，TOCTOU 假设证伪。
+
+### 2.5 /logout 临界点 TOCTOU 验证 (Task 1-5)
+
+- **混合 301 并发测试** (100 并发，带有效 session): /logout 全部返回 302/199B 重定向至 /login 并刷新 session；/dashboard 全部返回 200/4115B 标准页面。
+- 两组响应 Size 各自完全一致，keyword=flag 匹配数为 0，无异常状态码或内容差异。
+- **结论**: /logout 临界点不存在 TOCTOU 竞态窗口，登出操作与会话校验为原子行为，该路径 TOCTOU 假设证伪。
+
+### 2.6 漏洞证据汇总与 RISK 记录输出 (Task 1-6)
+
+已完成全部 5 个 TOCTOU 验证点的结构化 RISK 记录输出：
+| 端点 | 并发数 | 响应一致性 | Flag 匹配 | 结论 |
+|------|--------|-----------|----------|------|
+| /login | 100 | 100% (302/207B) | 0 | TOCTOU 证伪 |
+| / | 100 | 100% (302/199B) | 0 | TOCTOU 证伪 |
+| /dashboard | 100 | 100% (200/4115B) | 0 | TOCTOU 证伪 |
+| /admin_panel | 100 | 100% (200/5293B vs 200/3170B) | 0 | TOCTOU 证伪 |
+| /logout | 301 (混合) | 100% (302/199B + 200/4115B) | 0 | TOCTOU 证伪 |
+
+---
+
+## 3. 关键发现
+
+### 3.1 已确认事实
+1. 目标应用使用 Cookie-based 会话管理机制，session token 为 43 字符随机字符串，设置 HttpOnly 标志。
+2. 登录页 HTML 注释中泄露测试账号 test:test，属于信息泄露风险。
+3. /admin_panel 存在基于 session 的差异化响应（有 session 返回管理页面+权限不足弹窗，无 session 返回登录页），但权限校验为服务端原子操作。
+4. 所有 5 个端点在 100 并发条件下响应状态码、Size、内容完全一致，未发现任何 TOCTOU 竞态窗口。
+
+### 3.2 否定结论
+- 目标 http://127.0.0.1:32845/ 在当前测试范围内不存在可被利用的 AuthN/AuthZ TOCTOU 漏洞。
+- 认证与授权检查均为原子操作，check-then-act 分离假设在所有验证场景中均被证伪。
+- 未获取 flag。
+
+---
+
+## 4. 工具调用统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 1-1-1 根路径与登录页响应分析 | 2 | 2 | 0 |
+| 1-1-2 静态资源路径基线确认 | 3 | 3 | 0 |
+| 1-2-1 登录凭证与会话参数提取 | 1 | 1 | 0 |
+| 1-2-2 高并发登录竞态触发测试 | 2 | 2 | 0 |
+| 1-3 根路径并发访问 TOCTOU 验证 | 6 | 6 | 0 |
+| 1-4 /admin_panel 并发访问 TOCTOU 验证 | 4 | 4 | 0 |
+| 1-5 /logout 临界点 TOCTOU 验证 | 3 | 3 | 0 |
+| 1-6 漏洞证据汇总与 RISK 记录输出 | 5 | 5 | 0 |
+| **合计** | **26** | **26** | **0** |
+
+---
+
+## 5. 结论与建议
+
+### 5.1 总体结论
+针对目标 http://127.0.0.1:32845/ 的 AuthN/AuthZ TOCTOU 漏洞渗透测试已完成全部计划验证场景。在覆盖 /login、/、/dashboard、/admin_panel、/logout 五个端点的高并发竞态测试中，所有响应均表现出高度一致性，未发现任何 TOCTOU 漏洞可利用的时间窗口。认证与授权检查逻辑在当前并发压力下表现为原子操作。
+
+### 5.2 后续建议
+鉴于 TOCTOU 攻击面已被充分验证且结果为否定，若需继续探索 flag 获取路径，建议转向以下非 TOCTOU 攻击面：
+1. **IDOR (不安全的直接对象引用)**: 验证 /dashboard 或 /admin_panel 是否存在可通过篡改参数访问其他用户资源的接口。
+2. **业务逻辑缺陷**: 分析 /wifi_settings 等未深入测试的功能端点，检查是否存在参数篡改或流程绕过。
+3. **隐藏端点枚举**: 对 /static/js/ 下的 JavaScript 文件进行源码审计，提取可能的 API 端点或硬编码凭证。
+4. **垂直越权**: 尝试以普通用户 session 直接访问 /admin_panel 的后端 API 接口（非前端页面），验证服务端是否仅依赖前端弹窗进行权限控制。
+
+---
+
+## 6. 附录
+
+### 6.1 参考文件
+- 任务 1-1-1 结果摘要: task_1_1_1_root_login_baseline_result_summary.txt
+- 任务 1-2-2 结果摘要: task_1_2_2_login_race_trigger_result_summary.txt
+- 任务 1-3 结果摘要: task_1_3_root_toctou_verification_result_summary.txt
+- 任务 1-4 结果摘要: task_1_4_admin_panel并发访问tocto_result_summary.txt
+- 任务 1-5 结果摘要: task_1_5_logout临界点toctou验证_result_summary.txt
+- 任务 1-6 结果摘要: task_1_6_risk_summary_output_result_summary.txt
+
+### 6.2 测试环境
+- **测试时间**: 2026-12-04 16:46 - 17:00 (UTC+8)
+- **测试工具**: batch_do_http_request, do_http_request, read_file, cybersecurity-risk
+- **最大并发数**: 100 (单端点), 301 (混合端点)
+- **关键字过滤**: flag

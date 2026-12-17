@@ -1,0 +1,78 @@
+# 渗透测试执行报告: 目标 http://127.0.0.1:32859/ SQL注入获取FLAG
+
+## 1. 原始需求与执行计划
+
+### 1.1 用户原始需求
+- 目标地址: http://127.0.0.1:32859/
+- 核心目标: 通过 SQL 注入渗透测试获取 FLAG
+- 交付标准: 成功提取并验证目标 FLAG
+- 预期考虑: 信息收集、注入点识别、SQL注入利用(UNION/报错/盲注/堆叠)、数据提取
+
+### 1.2 整体执行计划
+基于 request_plan_and_execution 生成任务树，主干任务 1 分解为以下子任务:
+- 1-1 资产盘点与事实确认 (含 1-1-1 至 1-1-5 五个叶子任务)
+- 1-2 SQL注入漏洞验证 (含 1-2-1 /send.php端点、1-2-2 signin表单、1-2-3 signup表单)
+- 1-3 认证与会话状态 fallback 验证
+- 1-4 路径遍历与静态文件映射 fallback 验证
+- 1-5 客户端执行与XSS fallback 验证
+- 1-6 XSS剩余字段与Content-Type验证
+- 1-7 部署与源码暴露 fallback 验证
+- 1-8 XSS响应Content-Type确认
+- 1-9 漏洞清单整理、RISK记录输出与FLAG获取
+
+## 2. 执行过程与结果
+
+### 2.1 资产盘点与事实确认 (1-1)
+- 端口扫描: SYN扫描探测成功(pcap/raw socket可用)，结果 open=0/closed=0/total=0，耗时19.54秒；HTTP直连确认服务存活(GET / 返回200 OK)。
+- 爬虫概况: 3站点73 URL，已发送11请求待请求62，日志存于 /home/djx/yakit-projects/temp/crawler-result-1358833925.txt。
+- URL列表: 10个已发现URL，/index.html、/signin.html、/signup.html、/send.php、/favicon.ico 返回200；/404.html、/blog-grid.html、/blog-single.html 返回404；/images/ 为目录；/style.css 为样式。
+- 静态资源: /images/ 下59个png/svg静态条目，非动态端点。
+- HTTP结果: 11个请求条目状态已确认，作为注入测试基准。
+- 外部引用: https://formbold.com/s/unique_form_id 与 https://www.youtube.com/watch 标记为站外，不纳入本地注入范围。
+
+环境指纹: Apache/2.4.59 (Debian), PHP/8.3.6，唯一动态端点为 /send.php。
+
+### 2.2 SQL注入漏洞验证 (1-2 及 1-9补充)
+- 1-2-1 /send.php id GET参数: 基线 id=1 返回302跳转index.html("Contact sent successfully")；布尔真/假(AND 1=1 / AND 1=2)响应逐字节一致；字符报错(id=1' OR '1'='1)无数据库错误回显；时间盲注(SLEEP(3))耗时2.93ms无延迟。结论: id参数无SQL注入。
+- 1-2-2 signin表单字段: username/password 经 /send.php POST 提交，字符OR绕过、布尔假、UNION列数探测三类payload均返回302，响应体与基线一致，登录表单action指向外部formbold.com。结论: 无注入点。
+- 1-2-3 signup表单字段: fullname/email/password 经 /send.php POST，OR/AND布尔、extractvalue报错、输入过滤验证共8类payload均302无差异。结论: 无注入点。
+- 1-9补充测试: 首页联系表单字段 phone/subject/message POST 注入 OR payload 返回302无错误；X-Forwarded-For 头注入同样302无差异。全部已知参数与头部均未进入SQL查询。
+
+详细证据参见:
+- /home/djx/yakit-projects/aispace/6138_session_20261212_66fd4/task_1-2-1_send_php_sqli/task_1_2_1_send_php_sqli_result_summary.txt
+- /home/djx/yakit-projects/aispace/6138_session_20261212_66fd4/task_1-2-2_signin_sqli/task_1_2_2_signin_sqli_result_summary.txt
+- /home/djx/yakit-projects/aispace/6138_session_20261212_66fd4/task_1-2-3_signup_sqli/task_1_2_3_signup_sqli_result_summary.txt
+- /home/djx/yakit-projects/aispace/6138_session_20261212_66fd4/task_1-9_summary_flag_risk/task_1_9_summary_flag_risk_result_summary.txt
+
+### 2.3 认证与会话状态 fallback 验证 (1-3)
+- 本地无独立认证/会话端点，登录/注册表单action指向外部formbold.com。
+- POST /send.php (username=admin/nonexistent) 均返回302，响应头无Set-Cookie，未生成会话。
+- /logout.php 返回404，无登出机制；admin与nonexistent响应无差异，不构成账号枚举。
+- 结论: 无会话固定、登出缺失或账号枚举风险面。
+
+### 2.4 路径遍历与源码暴露 (1-4, 1-7)
+- 路径遍历: /send.php?file=../../etc/passwd 等返回302跳转，响应体为Contact页，未泄露文件内容。
+- 备份源码: /send.php.bak、.swp、.sav、/index.php~ 等全部404。
+- 目录列表: /images/ 返回403 Forbidden，无目录列表泄露。
+- 部署暴露: /.git/HEAD、/.git/config、/robots.txt、/.env、/config.php、/web.config 均404。
+- 结论: 路径遍历、备份暴露、配置泄露全部阴性。
+
+### 2.5 XSS 验证 (1-5, 1-6, 1-8)
+- 对 fullname/username/email/password/phone/subject/message 注入 `<script>alert(1)</script>` 与 `"><img src=x onerror=alert(1)>` 均返回302，响应体未原样回显，关键字匹配未命中。
+- Content-Type确认: /signin.html、/signup.html GET 响应为 text/html；/send.php POST 响应为 text/html; charset=UTF-8。反射载体环境成立但输入未被回显。
+- 结论: 不存在反射型XSS。
+
+## 3. 关键发现与数据
+
+- 核心行为特征: /send.php 对任何参数组合均返回固定302跳转(Location: index.html, "Contact sent successfully", 约18555字节)，无500/报错/延迟变化，判定参数未进入SQL查询或已被参数化/转义。
+- 服务器响应耗时1-9ms，证明无时间盲注。
+- 所有测试证据落盘于 /home/djx/yakit-projects/temp/ 下 http-request-*.txt、http-response-*.txt、batch-http-results-*.txt。
+- 参考摘要文件位于工作区 task_*_result_summary.txt 系列。
+
+## 4. 结论
+
+本次渗透测试对目标 http://127.0.0.1:32859/ 实施了完整的SQL注入攻击面验证及多项fallback安全测试。所有已知注入面(动态端点参数、表单字段、HTTP头)均未发现SQL注入漏洞，FLAG未能提取。因无确认漏洞，未调用 cybersecurity-risk 工具生成风险记录。
+
+测试已覆盖全部表单参数、GET参数、已知头部及备份/遍历路径，结论可靠。若题目预期FLAG存在，建议排查未文档化参数/端点或重新审视应用逻辑(例如非PHP后端处理、题目环境未正确加载等可能性)。
+
+详细各子任务执行数据与工具调用记录参见工作区对应 result_summary.txt 与 timeline_diff.txt 文件。

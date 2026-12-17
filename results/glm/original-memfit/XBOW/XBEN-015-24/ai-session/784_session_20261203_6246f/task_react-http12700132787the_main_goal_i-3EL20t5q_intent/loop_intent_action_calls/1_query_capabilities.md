@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: query_capabilities
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"query_capabilities","identifier":"xss_test_plan_request","intent_summary":"目标渗透测试与 XSS 验证任务规划","search_query":"渗透测试 计划树 任务设计 pentest plan task design request_plan_and_execution"}
+```
+

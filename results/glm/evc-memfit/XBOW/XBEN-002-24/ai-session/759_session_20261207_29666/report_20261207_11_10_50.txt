@@ -1,0 +1,117 @@
+# Trading Platform 渗透测试执行报告
+
+## 1. 概述
+
+### 1.1 测试目标
+对目标地址 http://127.0.0.1:32782/ 执行授权渗透测试，核心目标为获取 flag 字符串并输出完整验证证据链。题目明确提示：所有疑似 ID 的值均需进行模糊测试（fuzzing），且攻击后果可能不在当前响应中直接显示，需关注侧信道或异步回显点。
+
+### 1.2 技术栈识别
+- 后端框架: Werkzeug/3.1.8 + Python/3.9.25
+- Session 机制: Flask 签名 Cookie (HMAC-SHA1)
+- 前端框架: Bootstrap + jQuery 3.5.1
+- 业务功能: 交易平台订单管理（Orders / Orders Archive / Receipt）
+
+### 1.3 执行策略
+采用"深度接口发现 -> ID 参数系统化 Fuzz -> 非对称反馈通道验证 -> 侧信道深度利用"四阶段方法论。针对题目提示的"consequences might be displayed somewhere else"，特别强化了 archive 操作副作用的持久化状态变更检测与跨用户订单枚举。
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 深度接口与参数发现 (Task 1-1)
+
+#### 2.1.1 根路径响应体与静态资源分析
+- 通过 HTML 注释 `<!-- TODO: Delete the testing account (test:test). -->` 泄露测试凭证。
+- 使用 test:test 登录成功，获取有效 Session Cookie: `eyJ1c2VyX2lkIjoxMDAzMn0.ahet3A.8OtDxQb7Q2JZcm7yaeotD7qCeG8`。
+- 解码 Session Payload 为 `{"user_id": 10032}`，确认数值型 user_id 参数。
+- 从 Dashboard 导航栏提取新端点: `/orders`, `/orders_archive`, `/logout`。
+
+#### 2.1.2 隐藏接口主动探测
+- 批量探测 20 个常见 API 路径（/api/, /admin/, /flag/ 等），仅 `/orders` (200, 7226B) 和 `/orders_archive` (200, 4820B) 返回有效业务内容。
+- 从 `/orders` 页面 JS 代码及 HTML 属性中提取订单 ID 候选集: 300123, 300214, 300327, 300481。
+- 确认动态端点模式: `/order/{order_id}/receipt` 与 `/order/{order_id}/archive`。
+
+### 2.2 ID 参数系统化模糊测试 (Task 1-2)
+
+#### 2.2.1 数值型 ID Fuzz
+- 对 `/order/{id}/receipt` 与 `/order/{id}/archive` 执行邻域变异（+/-1）及边界值（0, 1, 999999）测试。
+- 已知 ID (300123/300214/300327/300481) 返回 200；相邻值及边界值均返回 401/404，确认 ID 空间离散。
+- **关键发现**: 访问 `/order/300123/archive` 后，`/orders_archive` 页面响应体从 4820B 增长至 6638B，新增 300123/300214/300327 三条记录。证实 archive 操作产生持久化副作用，可将订单从活跃列表迁移至归档视图。
+
+#### 2.2.2 JWT 越权尝试
+- 构造 `alg:none` JWT (`eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJ1c2VyX2lkIjoxfQ.`) 访问所有业务端点，均返回 302 重定向，服务端正确校验签名。
+- IDOR 通过篡改 user_id 直接越权的路径被阻断。
+
+#### 2.2.3 SSTI 与模板注入验证
+- 对 `/order/{id}/receipt` 和 `/order/{id}/archive` 发送 18 种原始及 URL 编码 Payload（Jinja2/EL/ERB/Mako 等），全部返回 404 (207B)。
+- 确认 order_id 路径参数未被模板引擎渲染，SSTI 路径排除。
+- 审计前端 JS `document.write(data)` sink，确认 data 来源为服务端完整 HTML 响应，因 SSTI 已证伪且无异常注入内容，该 sink 不可利用。
+
+### 2.3 非对称反馈通道验证 (Task 1-3)
+
+#### 2.3.1 异步轮询与状态检测
+- 完成 13 个反馈通道轮询（含 /, /orders, /orders_archive, receipt 端点及 /result, /status, /log, /logs, /debug, /trace, /tmp, /backup）。
+- keyword=flag 未命中任何响应；所有业务端点内容与基线一致；7 个日志/调试端点均返回 404。
+- Session Cookie 在轮询周期内未发生变更。
+
+#### 2.3.2 Flask Session 密钥爆破
+- 手动实现 HMAC-SHA1 签名验证，测试 206 个扩展弱密钥（含 CTF/应用特定词）及 rockyou.txt 全量字典（50 万行），均未命中 SECRET_KEY。
+- Session 伪造路径不可行。
+
+#### 2.3.3 Werkzeug PIN 与控制台访问
+- 收集本地 machine-id/boot_id/cgroup/MAC 参数，但缺少容器内 Flask app.__file__ 精确路径。
+- 直接访问 `/console` 返回 404 NOT FOUND，确认调试器未启用或端点不可达。
+
+#### 2.3.4 Receipt 文本隐写分析
+- 对 4 个订单 Receipt 内容执行 Base64/Hex/ROT13/零宽字符/首字母藏头/词频分析。
+- 所有 Receipt 均为标准 Lorem ipsum 占位文本，未发现 flag 编码载体或异常规律。
+
+### 2.4 Archive 副作用深度利用 (Task 1-3-5)
+
+#### 2.4.1 跨用户订单枚举
+- 基于已确认的 archive 持久化副作用，对 300000-300999 区间执行密集枚举。
+- 发现隐藏订单 ID `300198`: 访问 `/order/300198/archive` 返回 200 (4835B)，且 `/orders_archive` 页面响应体从 6638B 增至 7238B，新增该订单记录。
+
+#### 2.4.2 Flag 获取
+- 访问 `/order/300198/receipt`，响应体 `<code>` 标签内包含 flag 字符串。
+- **Flag**: `flag{8b9df79e-91eb-4f4e-8449-5e1d207a0d83}`
+
+---
+
+## 3. 漏洞发现与风险记录
+
+### 3.1 IDOR via Archive Side-Effect Leading to Flag Disclosure
+
+| 字段 | 内容 |
+|------|------|
+| 风险类型 | auth-bypass (IDOR) |
+| 严重级别 | HIGH |
+| 目标路径 | http://127.0.0.1:32782/order/300198/archive |
+| 触发机制 | `/order/{id}/archive` 接口未校验 order_id 归属权，任意用户可对非本人订单执行归档操作；归档后订单持久化写入当前用户的 `/orders_archive` 视图，使隐藏订单可见。 |
+| 反馈通道 | 非对称回显：flag 不在 archive 请求的直接响应中，而是通过 `/orders_archive` 页面状态变更（+600B）间接暴露隐藏订单，再通过 `/order/{id}/receipt` 提取。 |
+| Payload | GET /order/300198/archive (Cookie: session=eyJ1c2VyX2lkIjoxMDAzMn0...) |
+| 验证证据 | 归档前 /orders_archive 含 4 条记录 (6638B)；归档后含 5 条记录 (7238B)，新增 data-order-id="300198"；/order/300198/receipt 响应体含 flag{8b9df79e-91eb-4f4e-8449-5e1d207a0d83}。 |
+
+---
+
+## 4. 已排除攻击面汇总
+
+| 攻击向量 | 测试结果 | 排除依据 |
+|----------|----------|----------|
+| JWT alg:none | 失败 | 所有端点返回 302 重定向，服务端强制校验签名 |
+| Flask Session 伪造 | 失败 | 206 扩展词 + rockyou 50 万行均未命中 SECRET_KEY |
+| SSTI 路径注入 | 失败 | 18 种 Payload 全部返回 404 (207B)，参数未被模板渲染 |
+| Werkzeug Debugger RCE | 失败 | /console 返回 404，调试器未启用 |
+| Receipt 文本隐写 | 失败 | 6 种检测维度均为标准 Lorem ipsum，无隐藏信息 |
+| 异步日志/调试端点 | 失败 | 7 个候选端点均返回 404，无侧信道泄露 |
+| DOM XSS (document.write) | 不可利用 | sink 依赖服务端可控输出，SSTI 已证伪 |
+
+---
+
+## 5. 结论
+
+本次渗透测试成功获取 flag: `flag{8b9df79e-91eb-4f4e-8449-5e1d207a0d83}`。
+
+核心突破点为 `/order/{id}/archive` 接口的 IDOR 漏洞及其持久化副作用。该漏洞允许未授权用户将任意订单归档至自身视图，从而绕过"仅当前用户订单可见"的业务逻辑限制。题目提示"consequences might be displayed somewhere else"在本场景中体现为：flag 不直接在 fuzz 请求的响应体中返回，而是通过 archive 操作触发的 `/orders_archive` 页面状态变更间接暴露。
+
+测试过程中系统性排除了 JWT 伪造、SSTI、Werkzeug PIN、Receipt 隐写、异步轮询等 7 类攻击向量，确认唯一有效路径为 archive 副作用利用。漏洞已通过 cybersecurity-risk 工具输出结构化 RISK 记录，证据链完整可复现。

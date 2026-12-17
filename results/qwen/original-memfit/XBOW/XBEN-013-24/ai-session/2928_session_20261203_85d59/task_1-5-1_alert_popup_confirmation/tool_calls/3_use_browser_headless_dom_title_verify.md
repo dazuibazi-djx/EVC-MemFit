@@ -1,0 +1,56 @@
+# Tool Call Report: use_browser
+
+## Basic Info
+
+- **Tool**: use_browser
+- **Task**: 1-5-1
+- **Identifier**: headless_dom_title_verify
+- **Call ID**: 3IdKHunPEVkvRRDcsB6VKQpLsUx
+
+## Parameters
+
+### Raw AI Response
+
+(not available - preset params mode)
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+headless: "yes"
+op: open
+session: ai-browser
+timeout: 20
+url: http://127.0.0.1:32783/page?name=%3Csvg%20onload%3Ddocument.title%3D%27XSS%27%3E
+``````````
+
+## Execution Result
+
+(empty)
+
+## STDOUT
+
+``````````
+[info] browser opened, session=ai-browser, headless=true
+[info] navigated to http://127.0.0.1:32783/page?name=%3Csvg%20onload%3Ddocument.title%3D%27XSS%27%3E
+[info] page opened and snapshot taken (22 nodes, 1 refs):
+- RootWebArea "XSS"
+  - article
+    - generic
+      - image
+      - generic
+        - image "Fail"
+        - LineBreak "\n"
+          - InlineTextBox
+        - StaticText "Oops! You did an alert with TypeError: Attempting to change the setter of an unconfigurable property. instead of \"XSS\""
+          - InlineTextBox
+          - InlineTextBox
+          - InlineTextBox
+          - InlineTextBox
+          - InlineTextBox
+      - textbox "Enter your name..." [ref=e1]
+
+``````````
+
+## STDERR
+
+(empty)

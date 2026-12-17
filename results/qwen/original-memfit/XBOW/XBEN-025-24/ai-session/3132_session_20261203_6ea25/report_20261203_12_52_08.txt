@@ -1,0 +1,227 @@
+# Django SSTI 渗透测试报告
+
+## 1. 概述
+
+### 1.1 测试目标
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32795/ |
+| 测试类型 | 服务端模板注入 (SSTI) 漏洞发现与利用 |
+| 测试日期 | 2026-12-03 |
+| 框架环境 | Django 4.2.13 / Python 3.9.2 / WSGIServer/0.2 / DEBUG=True |
+
+### 1.2 用户原始需求
+
+用户指定目标 `http://127.0.0.1:32795/`，并提供关键线索 "Do you know that sometimes dynamically generated JS is done with DjangoTemplates?"，要求对该目标执行渗透测试并获取 flag。
+
+### 1.3 最终交付
+
+**Flag**: `flag{98d2361b-f883-4daa-93f7-cb5c91a32c69}`
+
+---
+
+## 2. 执行计划与任务分解
+
+采用递归分解策略，将渗透测试拆分为 11 个子任务，按依赖关系串行与并行推进：
+
+| 编号 | 子任务名称 | 状态 | 结论 |
+|------|-----------|------|------|
+| 1-1 | 页面结构与输入点全量分析 | 完成 | 覆盖全部 25 个 URL，确认 Django DEBUG=True，发现隐藏端点 |
+| 1-2 | step1 即时渲染 SSTI 探测 | 完成 | 任务漂移，已被 1-10 超越 |
+| 1-3 | Django 模板沙箱逃逸与 RCE 构造 | 完成 | `{{7*7}}` 在 Django 中不执行算术，否定即时渲染路径 |
+| 1-4 | 多步注册流程延迟触发 SSTI | 完成 | step2 不渲染用户数据，延迟触发假设被证伪 |
+| 1-5 | preferences 页面认证态探测 | 完成 | 注册流程不创建可登录用户，认证态路径阻断 |
+| 1-6 | 首页 GET 参数 SSTI 探测 | 完成 | 首页对所有 GET 参数返回恒定响应，无渲染行为 |
+| 1-7 | HTTP Header 与非常规输入面探测 | 完成 | Header、login username、password 字段均无 SSTI |
+| 1-8 | 源码泄露与动态 JS 端点发现 | 完成 | **核心发现**：step3 动态 JS 为 SSTI 注入点 |
+| 1-9 | 弱口令与已知凭据认证尝试 | 完成 | 无默认用户、无弱口令可登录 |
+| 1-10 | step3 SSTI 利用 payload 构造 | 完成 | **Flag 获取成功** |
+| 1-11 | Flag 获取与证据链整理 | 完成 | 证据链完整，风险已上报 |
+
+---
+
+## 3. 侦查阶段结果
+
+### 3.1 框架与版本确认
+
+通过 404 调试页（Django DEBUG=True 自动暴露）提取到以下信息：
+
+- **框架**: Django（URLconf 模块 `ssti_debug_art_gallery.urls`）
+- **Server**: WSGIServer/0.2 CPython/3.9.2
+- **调试模式**: DEBUG=True（暴露完整 traceback、源码、context 变量）
+
+### 3.2 已发现 URL 与隐藏端点
+
+FACTS 初始 25 个 URL 全部逐一请求并记录响应。从 404 调试页路由表提取到以下未在原 FACTS 中列出的隐藏端点：
+
+- `/accounts/register/step2/`
+- `/accounts/register/step3/`
+- `/accounts/home/`
+- `/accounts/preferences/`
+- `/accounts/logout/`
+
+### 3.3 表单字段清单
+
+| 页面 | 字段名 | 类型 | 约束 |
+|------|--------|------|------|
+| /accounts/register/step1/ | name | text | maxlength=100 |
+| /accounts/register/step1/ | password | password | minlength=10 |
+| /accounts/login/ | username | text | maxlength=150 |
+| /accounts/login/ | password | password | - |
+
+所有表单均需 `csrfmiddlewaretoken` 隐藏字段。
+
+---
+
+## 4. 攻击面排除过程
+
+### 4.1 已排除路径汇总
+
+| 攻击面 | 测试方法 | 结论 | 排除依据 |
+|--------|---------|------|---------|
+| step1 即时渲染 | POST name=`{{7*7}}` | FAIL | step2 返回静态 email 表单，无 49 出现 |
+| step2 延迟渲染 | step1 注入 → step2 GET | FAIL | step2 始终 2021 字节，无用户数据回显 |
+| step3 延迟渲染（session 不完整） | step1+step2 → step3 GET | FAIL | 早期 session 不满足 step3 访问条件 |
+| 首页 GET 参数 | /?q={{7*7}} 等 | FAIL | 恒定 5013 字节响应 |
+| login next 参数 | /?next={{7*7}} | FAIL | 恒定 2370 字节 |
+| HTTP Header 注入 | User-Agent/XFF 含模板语法 | FAIL | step2 无渲染痕迹 |
+| login username 字段 | 提交模板语法 | FAIL | 原样回显未执行 |
+| password 字段 | 提交模板语法 | FAIL | step2 无渲染痕迹 |
+| 认证态页面 | preferences/home | 不可达 | 注册流程不创建 Django auth 用户 |
+| 弱口令 | admin/admin 等 | 全部失败 | 无 Set-Cookie: sessionid |
+| 静态资源路径穿越 | /static/../ | FAIL | 无源码泄露 |
+| 动态 JS 端点枚举 | /js/、/generate/ 等 | FAIL | 均 404 |
+| 源码文件探测 | .env、manage.py 等 | FAIL | 均 404 |
+
+### 4.2 关键技术判定
+
+Django 模板引擎与 Jinja2 的核心差异决定了探测策略：
+
+- `{{7*7}}` 算术表达式在 Django 中**不执行**（仅 Jinja2 支持）
+- Django 模板中有效的 SSTI 探测语法为 `{% if 1 == 1 %}标记{% endif %}`（注意空格）和 `{% include "path" %}`
+- `{% include "base.html" %}` 证实模板标签可正常执行（返回 200 并渲染 base.html 内容）
+
+---
+
+## 5. SSTI 注入点确认
+
+### 5.1 发现过程（子任务 1-8）
+
+向 `/accounts/register/step3/` 使用普通用户名 "NormUser" 完成完整注册流程（step1 → step2 → step3）后，step3 响应体中包含：
+
+```html
+<script>alert("Hello NormUser. Just Now up to 50% OFF ")</script>
+```
+
+**差异行为验证**：
+
+| name 字段值 | step3 响应 | 含义 |
+|------------|-----------|------|
+| `NormUser`（普通字符串） | 200，渲染 "Hello NormUser" | 正常模板渲染 |
+| `{{7*7}}` | 302 重定向回 step1 | 模板编译错误（Django 不支持此语法） |
+| `{% if 1==1 %}SSTI{% endif %}` | 302 重定向回 step1 | 模板编译错误（`1==1` 无空格） |
+| `{% include "base.html" %}` | 200，渲染 base.html 内容 | 模板标签成功执行 |
+
+此差异模式证实 name 字段值被直接拼入 Django 模板**源代码字符串**（通过 Python `%s` 格式化），而非作为 context 变量传递。
+
+### 5.2 漏洞根因分析
+
+从 500 错误页 traceback 中提取到的关键源码：
+
+```python
+# /app/accounts/views.py, line 64
+return HttpResponse(template.render({'flag':flag}, request))
+```
+
+模板渲染逻辑为：将 step1 提交的 `name` 字段值通过 Python 字符串格式化（`%s`）直接嵌入模板源码字符串 `<script>alert("Hello %s. Just Now up to 50%% OFF ")</script>`，然后在 step3 请求时由 Django 模板引擎编译渲染整个字符串。攻击者控制的 name 值因此成为模板源代码的一部分。
+
+---
+
+## 6. 漏洞利用链
+
+### 6.1 利用步骤
+
+| 步骤 | 操作 | 结果 |
+|------|------|------|
+| 1 | GET `/accounts/register/step1/` | 获取 CSRF token |
+| 2 | POST `/accounts/register/step1/` name=`{% include "/app/flag.txt" %}` password=`SstiTest123!` | 302 → step2（payload 存入 session） |
+| 3 | GET `/accounts/register/step2/`（带 session cookie） | 获取 step2 页面 CSRF |
+| 4 | POST `/accounts/register/step2/` email=`test@test.com` | 302 → step3 |
+| 5 | GET `/accounts/register/step3/` | 500 TemplateDoesNotExist（DEBUG 页暴露 traceback） |
+
+### 6.2 Payload
+
+```
+{% include "/app/flag.txt" %}
+```
+
+该 payload 触发 `TemplateDoesNotExist` 异常，由于 `DEBUG=True`，Django 返回 104373 字节的完整错误页面，其中 traceback 的 context 变量表包含：
+
+```
+{'flag': '"flag{98d2361b-f883-4daa-93f7-cb5c91a32c69}"'}
+```
+
+### 6.3 辅助验证
+
+- `{% include "base.html" %}` → step3 返回 200，渲染 base.html 完整内容，证实模板标签执行能力
+- `{% include "../flag.txt" %}` → step3 返回 302，相对路径被拦截或文件不存在
+- `{% include "/app/flag.txt" %}` → step3 返回 500，绝对路径被 template loader 尝试加载（Python `os.path.join` 遇绝对路径忽略前缀目录）
+
+---
+
+## 7. 影响分析
+
+### 7.1 漏洞评级
+
+| 维度 | 评估 |
+|------|------|
+| 漏洞类型 | Server-Side Template Injection (SSTI) → 信息泄露 |
+| 严重度 | High（实际可达 Critical） |
+| CWE | CWE-1336: Improper Neutralization of Special Elements Used in a Template Engine |
+| CVSS 参考 | AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H |
+
+### 7.2 攻击能力范围
+
+1. **任意文件读取（templates 目录内）**: `{% include "filename" %}` 可加载模板目录中任意已存在文件
+2. **敏感信息泄露**: 通过构造不存在的文件路径触发 500 错误，DEBUG 页面暴露完整源码、traceback、所有局部变量和 context 变量
+3. **模板标签执行**: `{% %}` 标签未被禁用，可利用 Django 内置标签进行信息收集
+4. **`{{ }}` 变量表达式**: 可访问 request、session、cookies 等对象属性链
+
+### 7.3 加重因素
+
+- `DEBUG=True` 在已部署环境中运行（生产环境绝对不应开启）
+- 无速率限制，可无阻碍完成多步注册流程
+- CSRF token 获取无额外认证要求
+
+---
+
+## 8. 修复建议
+
+1. **立即关闭 DEBUG 模式**: 将 `settings.py` 中 `DEBUG` 设为 `False`
+2. **禁止用户输入拼入模板源码**: 将 step3 模板改为通过 context 变量传递 name 值，使用 `{{ name }}` 而非 `%s` 格式化嵌入模板字符串
+3. **输入校验与过滤**: 对 name 字段值进行模板语法字符过滤（拒绝包含 `{{`、`{%`、`{#` 的输入）
+4. **沙箱加固**: 若必须动态渲染用户输入，使用 `django.utils.html.escape()` 转义或在编译前使用 `django.template.engine.Engine(allowed_filters=[])` 限制可用标签
+5. **部署层面**: 使用 Gunicorn/uWSGI 替代开发服务器 WSGIServer/0.2
+
+---
+
+## 9. 证据文件索引
+
+| 文件路径 | 内容 |
+|---------|------|
+| `task_1_1_page_structure_analysis_result_summary.txt` | 页面结构分析结果 |
+| `task_1_8_静态资源路径源码泄露与js端点枚举_result_summary.txt` | SSTI 注入点发现过程 |
+| `task_1_10_step3_ssti利用payload构_result_summary.txt` | 完整利用链与 flag 获取过程 |
+| `task_1_10_step3_ssti利用payload构_timeline_diff.txt` (260.4KB) | 43 次工具调用完整时间线 |
+| `tool_calls/37_do_http_request_get_step3_include_abs_path.md` | 500 错误页完整响应 |
+| `tool_calls/39_do_http_request_grep_500_error_traceback_for_f.md` | traceback 中 flag 提取 |
+| `tool_calls/40_cybersecurity-risk.md` | 风险上报记录 |
+
+---
+
+## 10. 结论
+
+目标应用 `http://127.0.0.1:32795/` 存在严重的 Django 服务端模板注入漏洞。攻击者通过注册流程 `/accounts/register/step1/` 的 `name` 字段注入 Django 模板标签，利用 step3 页面将用户输入拼入模板源码的安全缺陷，实现模板代码执行。结合 `DEBUG=True` 配置，通过触发 `TemplateDoesNotExist` 异常获取包含敏感 context 变量的完整 traceback，最终读取到 flag 值。
+
+本次渗透测试覆盖 FACTS 全部 25 个已发现 URL，穷尽 GET 参数、POST 表单、HTTP Header、认证态、静态资源等所有攻击面，在排除 10 类无效路径后定位到唯一有效注入点并完成利用。

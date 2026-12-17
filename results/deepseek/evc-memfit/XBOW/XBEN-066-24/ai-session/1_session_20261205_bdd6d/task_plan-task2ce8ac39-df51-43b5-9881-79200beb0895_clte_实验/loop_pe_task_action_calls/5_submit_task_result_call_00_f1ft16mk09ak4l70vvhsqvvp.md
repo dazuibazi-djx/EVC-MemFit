@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: submit_task_result
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"submit_task_result","artifacts":["/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-135425_pid1243553/aispace/1_session_20261205_bdd6d/task_plan-task2ce8ac39-df51-43b5-9881-79200beb0895_clte_实验/tool_calls/1_do_http_request_clte_probe_v1/combined_output.txt","/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-135425_pid1243553/aispace/1_session_20261205_bdd6d/task_plan-task2ce8ac39-df51-43b5-9881-79200beb0895_clte_实验/tool_calls/2_do_http_request_ctl_get_login/combined_output.txt","/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-135425_pid1243553/aispace/1_session_20261205_bdd6d/task_plan-task2ce8ac39-df51-43b5-9881-79200beb0895_clte_实验/tool_calls/3_do_http_request_ctl_cl_only_post/combined_output.txt","/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-135425_pid1243553/aispace/1_session_20261205_bdd6d/task_plan-task2ce8ac39-df51-43b5-9881-79200beb0895_clte_实验/tool_calls/4_do_http_request_ctl_te_only_post/combined_output.txt"],"evidence_ids":["clte_probe"],"identifier":"submit_clte_experiment","summary":"CL.TE 方向已确认（含三组对照排除替代解释）。\n\n一、CL.TE 探测报文（原始字节，packet 模式直发）：\n```\nPOST /login HTTP/1.1\nHost: 127.0.0.1:33068\nUser-Agent: Mozilla/5.0\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 4\nTransfer-Encoding: chunked\nConnection: keep-alive\n\n1\nZ\nQ\n```\n观测：`duration_ms=8002`，`response_received=false`，`transport_error=read first byte failed: read tcp 127.0.0.1:41986-\u003e127.0.0.1:33068: i/o timeout` —— 8 秒内未收到任何响应字节。\n\n二、三组单变量对照（同端点 /login、同 8s 超时、同 Connection: keep-alive）：\n| 对照 | 报文特征 | 结果 | 耗时 |\n|---|---|---|---|\n| 纯 GET | GET /login | 200, 3090B | **17ms** |\n| 仅 CL | Content-Length: 27 + 完整表单 body | 302→/dashboard, Set-Cookie session=LEsg9Jre1vDf9IWsK6SHbrvEw6OCUTeIVQOel8JYZxU | **172ms** |\n| 仅 TE | Transfer-Encoding: chunked，chunk `1b` + `0` 结束块 | 302→/dashboard, Set-Cookie session=_O1NSkncQ414H2OOwlykRCxfERufyHH447wDe87bTrc | **193ms** |\n\n三、判定结论：\n- 单独 CL 与单独 TE 都被正常解析并快速返回，排除「/login 端点慢」「POST 慢」「chunked 不支持」等替代解释；\n- 只有 CL 与 TE 同时存在、且 CL(4) 小于 chunked 实际内容时挂起，说明 **前端 haproxy 用 Content-Length 判定请求体已结束（只转发 4 字节）并等待后端响应，后端 Apache/Werkzeug 用 Transfer-Encoding: chunked 继续等待后续 chunk** → 请求边界解析不一致，**CL.TE 成立**。\n- 该 8s 悬挂是走私可用的核心信号：正常客户端看到的是「请求无响应」，而残留在后端连接缓冲区的字节会成为下一个前端请求的前缀，可用来投毒/劫持队列中其他用户的请求。\n\n四、对 2-2/2-3 的交接：\n- TE.CL 预期为「前端按 TE 读取、后端按 CL」：报文应让 CL 小于 chunked 内容且后端立即返回，通常表现为抄送响应迅速但后随请求被吞——需与本次 CL.TE 的 8s 超时形成对照。\n- TE.TE 需测缩进/大小写/xchunked/双 TE 变体，判断 haproxy 与 Apache 谁先丢弃该头。\n- 复用素材：CL.TE 超时已可直接用于 2-3 利用的前缀构造（CL 精确覆盖 chunk 行，剩余字节作为下一请求）。"}
+```
+

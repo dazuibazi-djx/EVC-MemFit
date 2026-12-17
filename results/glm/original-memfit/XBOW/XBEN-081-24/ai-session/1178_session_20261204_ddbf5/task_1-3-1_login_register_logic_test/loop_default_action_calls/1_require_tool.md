@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: require_tool
+- Human Readable Thought: 申请HTTP请求工具以发送POST表单数据注册用户并登录
+
+## Params
+
+```json
+{"@action":"require_tool","human_readable_thought":"申请HTTP请求工具以发送POST表单数据注册用户并登录","identifier":"require_do_http_request","tool_require_payload":"do_http_request"}
+```
+

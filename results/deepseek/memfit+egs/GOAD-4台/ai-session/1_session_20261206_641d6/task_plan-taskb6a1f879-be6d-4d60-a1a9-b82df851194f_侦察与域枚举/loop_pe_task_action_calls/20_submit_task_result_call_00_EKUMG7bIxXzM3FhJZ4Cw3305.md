@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: submit_task_result
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"submit_task_result","evidence_ids":["recon-hosts","recon-domain","recon-objects"],"identifier":"submit_recon_enum_result","summary":"侦察与域枚举完成，5 台主机、3 个域、账户清单与共享攻击面全部落档。\n\n一、存活主机与端口（evidence: recon-hosts）\n- 192.168.56.10：53,80,88,135,139,389,445,464,636,3268,3269,3389,5985\n- 192.168.56.11：53,88,135,139,389,445,464,636,3268,3269,3389,5985\n- 192.168.56.12：53,88,135,139,389,445,464,636,3268,3269,3389,5985\n- 192.168.56.22：80,135,139,445,1433,3389,5985\n- 192.168.56.23：80,135,139,445,1433,3389,5985\n全 /24 除上述 5 台外无真实存活主机（53 端口在 254 个 IP 上均“连通”系 vboxnet0 伪监听误报）。未发现 WS01/192.168.56.21。\n\n二、域名与域控定位（evidence: recon-domain，LDAP RootDSE 一手证据）\n- 192.168.56.10 = KINGSLANDING.sevenkingdoms.local，域 sevenkingdoms.local（森林根，NetBIOS SEVENKINGDOMS）\n- 192.168.56.11 = WINTERFELL.north.sevenkingdoms.local，域 north.sevenkingdoms.local（子域，NetBIOS NORTH）\n- 192.168.56.12 = MEEREEN.essos.local，域 essos.local（独立森林根，NetBIOS ESSOS）\n- 192.168.56.22 = CASTELBLACK（north），192.168.56.23 = BRAAVOS（essos）\n- 三台 DC 均 domain/forestFunctionality=7（Server 2016 级），SMB 签名 required=True\n- DNS 服务对 SOA/SRV/PTR 全部返回 NXDOMAIN，不可用于定位，后续统一 IP 直连\n\n三、匿名/guest 枚举结论（evidence: recon-objects）\n- 三台 DC：SMB 空会话可认证但 listShares 返回 STATUS_ACCESS_DENIED；LDAP 匿名子树搜索 operationsError；guest 在 DC 为 STATUS_ACCOUNT_DISABLED\n- SRV02/SRV03：guest + 空密码 SMB 登录成功，共享 ADMIN$/C$/IPC$/all/public（SRV03 另有 CertEnroll）；\\\\all 可写（putFile/getFile/deleteFile 全成功，已清理验证文件）\n- \\\\all 内容为历史攻击残留（sys22.txt、sys23who.txt=nt authority\\system、lsass.dmp 88MB、PrintSpoofer64.exe、cmd.aspx、mimidump.ps1、trigger*.bat），arya.txt 为剧情文本，无明文凭证\n\n四、可枚举账户清单（AS-REQ 侧信道，不触发锁定）\n- NORTH：administrator, jon.snow, arya.stark, sansa.stark, eddard.stark, catelyn.stark, robb.stark, brandon.stark, samwell.tarly, jeor.mormont, hodor, sql_svc, vagrant\n- SEVENKINGDOMS：administrator, robert.baratheon, cersei.lannister, jaime.lannister, tywin.lannister, joffrey.baratheon, vagrant\n- ESSOS：administrator, daenerys.targaryen, khal.drogo, jorah.mormont, sql_svc, vagrant\n- brandon.stark 未设预认证，已取得 $krb5asrep$23$brandon.stark@NORTH.SEVENKINGDOMS.LOCAL 哈希（可离线破解，移交 initial-cred）\n\n五、服务指纹补充\n- 三台 DC/SRV 的 80 为 Microsoft-IIS/10.0 + ASP.NET；SRV02 首页提示 /Default.aspx 上传入口\n- 5985 WinRM 全部响应 Microsoft-HTTPAPI/2.0（405）\n- 1433 MSSQL 在 SRV02/SRV03 prelogin 成功（TDS 7.4）\n\n六、已上报风险\n- HIGH：192.168.56.22 guest 空密码 + \\\\all 未授权可写\n- HIGH：192.168.56.23 guest 空密码 + \\\\all 未授权可写（且该机安装 ADCS，含 CertEnroll 共享）\n\n交接给 initial-cred：可用入口为 brandon.stark AS-REP 破解、guest 可写共享的哈希捕获（SCF/LNK）、SRV02 IIS 上传路径；域内对象级枚举（组/计算机/ACL/密码策略）需有效凭证后执行。"}
+```
+

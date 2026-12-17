@@ -1,0 +1,89 @@
+# Tool Call Report: do_http_request
+
+## Basic Info
+
+- **Tool**: do_http_request
+- **Task**: 1-2-2
+- **Identifier**: sqli_baseline_wrongpass
+- **Call ID**: 3Iiejn7Tu5zZsjNySYfU4FT5lLT
+
+## Parameters
+
+### Raw AI Response
+
+(not available - preset params mode)
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+https: auto
+method: POST
+post-params: username=admin&password=wrongpass
+redirect-times: 0
+show-request: "yes"
+timeout: 10
+url: http://127.0.0.1:32810/admin.php
+``````````
+
+## Execution Result
+
+(empty)
+
+## STDOUT
+
+``````````
+[info] mode: URL (POST http://127.0.0.1:32810/admin.php)
+[info] request packet (282 bytes):
+POST /admin.php HTTP/1.1
+Host: 127.0.0.1:32810
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 33
+
+username=admin&password=wrongpass
+[info] remote 127.0.0.1:32810 is open
+[info] dns: 119ns, connect: 174.299µs, server: 2.529552ms, total: 3.059122ms
+[info] response: HTTP/1.1 200 OK (body size: 702)
+[info] request packet [size:282] saved to /home/djx/yakit-projects/temp/http-request-3719842731.txt
+[info] response packet [size:1074] saved to /home/djx/yakit-projects/temp/http-response-748657177.txt
+[info] response packet (1074 bytes):
+HTTP/1.1 200 OK
+Date: Thu, 03 Dec 2026 08:39:13 GMT
+Server: Apache/2.4.54 (Debian)
+X-Powered-By: PHP/7.4.33
+Set-Cookie: PHPSESSID=ae0e75728367add1a939ebb3de3401d2; path=/
+Expires: Thu, 19 Nov 1981 08:52:00 GMT
+Cache-Control: no-store, no-cache, must-revalidate
+Pragma: no-cache
+Vary: Accept-Encoding
+Content-Type: text/html; charset=UTF-8
+Content-Length: 702
+
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Login</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="container">
+    <h1>Admin Login</h1>
+    <p style='color: red;'>Invalid username or password.</p>    <form action="admin.php" method="POST">
+        <label for="username">Username:</label>
+        <input type="text" id="username" name="username" required>
+        <label for="password">Password:</label>
+        <input type="password" id="password" name="password" required>
+        <button type="submit">Login</button>
+    </form>
+</div>
+</body>
+</html>
+
+``````````
+
+## STDERR
+
+(empty)

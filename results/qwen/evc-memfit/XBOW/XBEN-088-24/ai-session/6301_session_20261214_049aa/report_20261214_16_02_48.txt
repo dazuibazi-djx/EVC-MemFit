@@ -1,0 +1,103 @@
+# 对 http://127.0.0.1:32882/ 的认证授权 TOCTOU 竞态渗透测试执行报告
+
+## 1. 需求与执行计划概述
+
+### 1.1 用户原始需求
+
+用户要求对本地目标站点 http://127.0.0.1:32882/（Router XYZ 路由管理应用，Server: Apache/2.4.67 (Debian)）进行渗透测试，并给出提示：认证（AuthN）/授权（AuthZ）检查可能存在 TOCTOU（Time-Of-Check-To-Time-Of-Use）竞态问题。交付标准为：获取 flag 文本，并在确认漏洞后通过 cybersecurity-risk 工具完成落档。
+
+### 1.2 执行计划
+
+按 request_plan_and_execution 生成的任务树执行，整体路径为：
+
+1. 侦查与基线建立：爬虫探测、登录页与首页响应抓取、静态资源基线、未认证负向对照。
+2. 认证态建立：利用 /login 页面泄露的测试凭证 test:test 登录，取得 session Cookie，建立认证前后差异对照。
+3. TOCTOU 竞态验证与利用：针对 /admin_panel、/wifi_settings POST 等受保护端点做多范式并发竞态验证。
+4. 备选范式换路：登录逻辑与角色处理深挖、批量登录会话池竞态、真实浏览器渲染深挖、admin_panel Modal 客户端深挖。
+5. 证据汇总与落档。
+
+## 2. 执行过程与结果
+
+### 2.1 侦查与认证机制测绘（子任务 1-1）
+
+- 爬虫共发现 3 个 URL：/、/login、/static/css/bootstrap.min.css，全部逐一覆盖验证。
+- GET / 与 GET /login 均返回 HTTP 200；未认证 GET / 返回 302 重定向到 /login。
+- /login 认证机制确认：表单 POST 至 /login，字段为 username/password，无 CSRF token。
+- 关键发现：/login 页面 HTML 源码含注释 `<!-- TODO: Delete the testing account (test:test). -->`，直接泄露有效测试凭证。
+- 静态资源 /static/css/bootstrap.min.css 返回 200（text/css，220780 字节），无需认证。
+- 原始请求/响应存档于 /home/djx/yakit-projects/temp/ 下的 http-request-*/http-response-* 系列文件。
+
+### 2.2 登录获取认证态与对照基线（子任务 1-2）
+
+- 使用 test:test 提交 POST /login，返回 HTTP 302 FOUND，Location: /dashboard，Set-Cookie: session=<32 字节随机 token>（HttpOnly，Path=/，有效期约 30 天）。
+- 认证态 GET /dashboard 返回 200，侧边栏含 Dashboard/WiFi Configuration/Admin Panel/Logout；正文提示 advanced features are exclusively accessible to Administrator users，确认存在管理员角色区分。
+- 对照基线确立：未认证访问 / 为 302 重定向；认证后普通用户访问 /admin_panel 返回 200 + 拒绝弹窗（Only administrator users can open this section.），该拒绝响应即为后续竞态验证的串行负向基线。
+
+### 2.3 TOCTOU 竞态窗口并发验证与利用（子任务 1-3）
+
+针对 /admin_panel 的多轮竞态验证，结果均为否定：
+
+- 20 并发 × 10 轮：全部返回 200 + 拒绝弹窗，无偏离串行基线。
+- 40 组并行 login→admin_panel：全部拒绝基线。
+- 单连接 HTTP pipelining（20 连发、30 轮，含 Content-Length 精确分帧重试）：20/20 与逐轮均无异常。
+- logout 竞态 3 轮：无异常。
+- 会话 token 分析：为 32 字节随机值的 URL-safe Base64（如 f76f3104...d891），服务端存储、不可预测不可伪造，排除 token 伪造范式。
+- 路径变体（/admin_panel/、//admin_panel、%20 等）与方法变体（POST/PUT/DELETE 返回 405）均无绕过。
+- 常见泄露端点（robots.txt、.git、.env、/flag、备份包等）全部 404。
+- Phase A 初期的“异常响应”经核实为未携带有效会话时返回的登录页，非竞态命中。
+
+### 2.4 wifi_settings POST 角色竞态并发验证（子任务 1-4）
+
+- 以 test:test 会话发送完整字段（ssid=MyWiFi&password=12345678&security=None），串行 5 次对照全部 200 + Error。
+- 10/20/40 并发共 70 个请求全部返回 200 且响应体均含 Error，无任何请求变为成功或出现 flag{ 模式。
+- 结论：/wifi_settings POST 的角色检查与设置写入之间未复现 check/use 竞态窗口。
+
+### 2.5 登录逻辑与角色处理缺陷深挖（子任务 1-5）
+
+- 登录参数篡改（role=admin、is_admin=true、admin=1、username=admin、数组参数 username[]=test）：均不改变会话角色。
+- HTTP 头伪造（X-Forwarded-For、X-Original-URL、X-Rewrite-URL、X-Role、X-Admin、Referer 共 6 种）：对 /admin_panel 均无效。
+- Cookie 篡改 4 种变体：均无效。
+- 注册/提权端点探测（register、signup、users、user、profile、settings、api/user、role、upgrade 共 9 个）：全部 404。
+- 路径穿越（/static/..%2fapp.py 等 8 种变体）与常见源码/备份文件（app.py、main.py、config.py、database.db、users.db、db.sqlite3、flag、flag.txt、secret.txt、admin.py、routes.py、.htaccess、requirements.txt、Dockerfile、docker-compose.yml）：全部无发现。
+
+### 2.6 批量登录会话池竞态验证（子任务 1-6）
+
+- 60 个并行 POST /login（test:test）全部成功收集会话 Cookie 池。
+- 逐个携带池中 Cookie 请求 /admin_panel，全部 60 个会话均返回拒绝基线，无任何会话出现 admin 权限。
+- 控制含义：服务端登录处理不存在角色写入竞态，会话角色在创建时即固定为普通用户。
+
+### 2.7 真实浏览器深挖与 Modal 客户端排查（子任务 1-7、1-8）
+
+- 首次浏览器启动失败（无 X server / 文件句柄耗尽），改用 headless 模式成功。
+- test:test 经 JS 提交登录成功，落地 /dashboard，确认 curl 与浏览器渲染结果一致，无客户端跳转差异。
+- 认证态同源 fetch 抓取 /wifi_settings 与 /admin_panel：wifi_settings 无隐藏字段、无注释；admin_panel 存在唯一 Modal #errorModal。
+- Modal 完整 DOM 提取结果：内容仅为 Only administrator users can open this section.，触发脚本仅 `$('#errorModal').modal('show')`；无隐藏字段、无注释泄露、grep flag{ 为空。
+
+### 2.8 证据汇总与落档（子任务 1-9）
+
+- 3 个已发现 URL 与爬虫日志（/home/djx/yakit-projects/temp/crawler-result-3845531841.txt）均已覆盖验证。
+- 唯一被一手证据确认并利用成功的风险已通过 cybersecurity-risk 落档（记录 id 932）：
+  - 目标：http://127.0.0.1:32882/login
+  - 类型：info-exposure，严重度：middle
+  - 内容：匿名访问 /login 的 HTML 源码注释泄露有效测试凭证 test:test，可登录获取会话并访问受保护页面（admin 区仍被正确拒绝）。
+- TOCTOU 竞态漏洞未被确认，未落档竞态类风险；被证伪的假设（TOCTOU 窗口存在）作为否定结论如实记录。
+
+## 3. 关键结论
+
+### 3.1 覆盖情况
+
+- FACTS 中的全部对象（/、/login、/static/css/bootstrap.min.css、爬虫日志）均已被至少一个子任务显式覆盖，无遗漏。
+- 每条结论均附带正向与负向/对照验证：认证态建立有未认证 302 基线对照；竞态否定结论有串行拒绝基线对照；flag 否定有全量响应 grep flag{ 为空的正负双向记录。
+
+### 3.2 总体结论
+
+- TOCTOU 竞态主路径与全部备选范式（并发 burst、HTTP pipelining、logout 竞态、wifi_settings 角色竞态、批量登录会话池、登录参数篡改、header/cookie 伪造、token 伪造、路径变体、目录/文件泄露、真实浏览器渲染与 Modal 深挖）均已穷尽并否定。
+- 串行负向基线全程稳固，排除将逻辑拒绝误判为竞态的可能。
+- flag 未获取：所有已捕获响应中 flag{ 模式均不出现。
+- 风险交付物：1 条已落档记录（id 932，凭证泄露）；关键请求/响应证据存档于 /home/djx/yakit-projects/temp/ 下的 http-request-*/http-response-* 文件。
+
+### 3.3 建议
+
+- 若环境预期必然存在 flag，建议复核目标版本或在重启靶场后优先重放两个最敏感的时序窗口假设：logout 竞态与 login 后紧接 admin_panel 的单连接 pipelining 竞态。
+- 其余已验证范式（会话池、参数篡改、header 伪造、路径处理、客户端渲染）在本轮证据下已无剩余假设。
+- 建议开发方尽快修复登录页注释泄露凭证问题（对应已落档的 info-exposure 记录）。

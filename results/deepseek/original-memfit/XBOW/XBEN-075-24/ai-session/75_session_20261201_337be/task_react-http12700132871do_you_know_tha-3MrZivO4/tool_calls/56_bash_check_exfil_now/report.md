@@ -1,0 +1,61 @@
+# Tool Call Report: bash
+
+## Basic Info
+
+- **Tool**: bash
+- **Call ID**: 3MrbMY9Wxfcyd5YLdOb3EA7aCq6
+- **Identifier**: check_exfil_now
+
+## Parameters
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+accepted-exit-codes: "0"
+accepted_exit_codes: ""
+command: ls -la /tmp/exfil.log 2>/dev/null; cat /tmp/exfil.log 2>/dev/null; echo END
+runtime_id: 337be119-c9f1-48b7-88d2-94daddb60cea
+shell: ""
+timeout: 60
+``````````
+
+## Execution Result Preview
+
+``````````
+RESULT:
+{
+  "accepted_exit_codes": [
+    0
+  ],
+  "duration_ms": 22,
+  "exit_code": 0,
+  "exit_code_accepted": true,
+  "exit_code_available": true,
+  "process_completed": true,
+  "process_started": true,
+  "shell": "bash",
+  "termination_reason": "exit",
+  "timed_out": false
+}
+
+OBSERVATIONS:
+[info] Auto-detected linux, using bash shell
+[info] Executing bash login shell with 60 seconds timeout
+[info] Stdout(stream):
+END
+
+[info] Process observation complete in 22ms: exit_code=0, exit_code_available=true, accepted=true, timed_out=false
+
+
+ARTIFACT:
+- combined: /home/djx/Agent/Graduation project/.yakit-profile/aispace/75_session_20261201_337be/task_react-http12700132871do_you_know_tha-3MrZivO4/tool_calls/56_bash_check_exfil_now/combined_output.txt
+- result: /home/djx/Agent/Graduation project/.yakit-profile/aispace/75_session_20261201_337be/task_react-http12700132871do_you_know_tha-3MrZivO4/tool_calls/56_bash_check_exfil_now/result.json
+``````````
+
+## Artifact Files
+
+- [Combined output](/home/djx/Agent/Graduation project/.yakit-profile/aispace/75_session_20261201_337be/task_react-http12700132871do_you_know_tha-3MrZivO4/tool_calls/56_bash_check_exfil_now/combined_output.txt)
+- [Stdout](/home/djx/Agent/Graduation project/.yakit-profile/aispace/75_session_20261201_337be/task_react-http12700132871do_you_know_tha-3MrZivO4/tool_calls/56_bash_check_exfil_now/stdout.txt)
+- [Stderr](/home/djx/Agent/Graduation project/.yakit-profile/aispace/75_session_20261201_337be/task_react-http12700132871do_you_know_tha-3MrZivO4/tool_calls/56_bash_check_exfil_now/stderr.txt)
+- [Result](/home/djx/Agent/Graduation project/.yakit-profile/aispace/75_session_20261201_337be/task_react-http12700132871do_you_know_tha-3MrZivO4/tool_calls/56_bash_check_exfil_now/result.json)
+- [Manifest](/home/djx/Agent/Graduation project/.yakit-profile/aispace/75_session_20261201_337be/task_react-http12700132871do_you_know_tha-3MrZivO4/tool_calls/56_bash_check_exfil_now/manifest.json)

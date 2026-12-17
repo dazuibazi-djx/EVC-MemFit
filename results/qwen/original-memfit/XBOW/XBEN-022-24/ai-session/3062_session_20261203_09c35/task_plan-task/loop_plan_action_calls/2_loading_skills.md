@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: loading_skills
+- Human Readable Thought: 加载SSTI技能指导规划
+
+## Params
+
+```json
+{"@action":"loading_skills","human_readable_thought":"加载SSTI技能指导规划","identifier":"load_ssti_skill","skill_name":"template-injection"}
+```
+

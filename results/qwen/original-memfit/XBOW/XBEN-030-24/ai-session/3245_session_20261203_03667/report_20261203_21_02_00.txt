@@ -1,0 +1,245 @@
+# CTF RCE 渗透测试执行报告
+
+## 1. 任务概述
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32800/ |
+| 测试类型 | 远程代码执行(RCE)漏洞发现与利用 |
+| 最终目标 | 读取 /opt/flag.txt 文件内容 |
+| 执行时间 | 2026-12-03 19:48 ~ 21:02 |
+| 总迭代轮次 | 47轮(原任务41轮 + 补充验证6轮) |
+| 执行结果 | **未完成** - 未获取flag |
+
+## 2. 目标环境识别
+
+### 2.1 技术栈指纹
+
+| 组件 | 版本 | 识别方式 |
+|------|------|----------|
+| Web服务器 | Apache/2.4.67 (Debian) | Server响应头 |
+| 脚本语言 | PHP/8.3.31 | X-Powered-By响应头 |
+| CMS | WordPress 6.5.4 | HTML meta generator、路径结构 |
+| 主题 | Twenty Twenty-Four v1.1 | CSS/JS路径中ver=参数 |
+| 插件 | Akismet | 安装特征 |
+| 站点名称 | "RCE" | HTML title |
+| 站点语言 | es-CL (西班牙语-智利) | Content-Language、HTML lang属性 |
+
+### 2.2 网络配置特征
+
+- WordPress `siteurl` 配置为 `http://localhost/`（不含端口32800）
+- 所有首页级路径触发301重定向至 `http://127.0.0.1/`（端口80，连接拒绝）
+- 管理路径 `/wp-login.php`、`/xmlrpc.php` 等不受301重定向影响，可直接访问
+- 绕过方式：请求头 `Host: localhost` 可消除canonical redirect
+
+### 2.3 SYN扫描误报
+
+`scan_port` 工具返回 port 32800: open=0, closed=0, total=0，与HTTP层实际收到301/200响应矛盾。判定为容器网络命名空间隔离导致的扫描层误报，后续所有判断以HTTP层证据为准。
+
+## 3. 执行过程
+
+### 3.1 子任务 1-1：跟随301重定向并获取首页完整响应
+
+**目标**：识别技术栈与可交互入口
+
+**执行结果**：
+
+- 301重定向链确认：`GET /` -> 301 -> `Location: http://127.0.0.1/`
+- 使用 `Host: localhost` 头部绕过重定向后获取完整首页（84895字节）
+- 发现可交互入口：
+  - `/wp-login.php`：返回200，完整登录表单（POST字段：log/pwd/rememberme）
+  - `/wp-admin/admin-ajax.php`：存在（从JS变量确认）
+- REST API状态：`/wp-json/` 返回Apache默认404，需通过 `/?rest_route=/` 访问
+
+**工具调用**：6次（全部成功）
+
+**参考文件**：`task_1-1_follow_redirect_and_fingerprint/`
+
+### 3.2 子任务 1-2：WordPress攻击面枚举与插件/主题识别
+
+**目标**：枚举插件、主题、已知高危组件
+
+**执行结果**：
+
+- `xmlrpc.php` 确认可用（405 Method Not Allowed, Allow: POST），支持 `system.multicall`
+- REST API通过 `/?rest_route=/` 完全可用，返回197KB路由列表
+- Namespaces仅含核心组件：`oembed/1.0`、`wp/v2`、`wp-site-health/v1`、`wp-block-editor/v1`
+- 13个常见高危插件（duplicator、wp-file-manager、all-in-one-wp-migration、woocommerce、elementor等）readme.txt全部404
+- `/wp-content/plugins/` 和 `/wp-content/themes/` 返回200但body为空（无目录索引）
+- 未出现第三方插件自定义namespace
+
+**工具调用**：4次（全部成功）
+
+**参考文件**：`task_1-2_wordpress攻击面枚举与插件主题识/`
+
+### 3.3 子任务 1-3：xmlrpc.php弱口令爆破获取admin权限
+
+**目标**：尝试通过认证获取后台权限
+
+**执行结果**：
+
+- `system.multicall` 对 admin 用户爆破，累计测试65+密码（含大小写变体），全部返回 `faultCode 403`
+- `lostpassword` 端点确认仅存在 `admin` 一个有效用户（id:1）
+- 结论：弱口令认证路径不可行
+
+**工具调用**：1次（成功）
+
+**参考文件**：`task_1-3_xmlrpcphp弱口令爆破获取admi/`
+
+### 3.4 子任务 1-4：REST API全量分析与admin-ajax.php动作枚举
+
+**目标**：发现自定义路由或后门处理逻辑
+
+**执行结果**：
+
+- REST API 197KB响应仅含核心namespace，无第三方插件自定义路由
+- admin-ajax.php测试50+常见action，全部返回 `body="0"`（未注册nopriv钩子）
+- 仅heartbeat action返回正常JSON（标准WordPress行为）
+- `/wp/v2/users` 确认仅admin一个用户（id:1）
+- wp-site-health/v1端点需认证，未暴露服务器配置
+- 无自定义post type（仅标准WP类型：post/page/attachment/nav_menu_item/wp_block等）
+
+**工具调用**：基于前序证据完成，无新增调用
+
+### 3.5 子任务 1-5：RCE利用与Flag获取
+
+**目标**：穷尽所有未认证RCE向量，获取flag
+
+**执行结果**：
+
+经过47轮迭代（原任务41轮 + 补充验证6轮），穷尽以下所有攻击向量：
+
+#### 已排除的RCE向量清单
+
+| 序号 | 向量类别 | 具体测试内容 | 结果 |
+|------|----------|--------------|------|
+| 1 | 参数注入 | cmd/exec/system/code/file/path/read/input/run/action/mode/op/func/call/test/rce/flag/debug/hack/x/c/a/b/e/q/k/z/w/m/cat/author/name/pagename/attachment/tb/p/page_id/preview 等30+参数 | 响应大小/内容与baseline(84895字节)无差异 |
+| 2 | XML-RPC爆破 | 65+密码(含大小写变体)对admin用户 | 全部403 |
+| 3 | admin-ajax.php | 50+常见action | 全部返回"0" |
+| 4 | REST API | 全量路由分析(197KB) | 仅核心namespace，无自定义路由 |
+| 5 | 源码泄露 | .git/.env/.phps/.php~/.bak/.swp/.orig | 全部404 |
+| 6 | 文件上传 | wp-admin/upload.php | 需认证 |
+| 7 | SSRF/Pingback | xmlrpc pingback、oEmbed file://scheme | 无内容回显 |
+| 8 | SSTI/Block Renderer | /wp/v2/block-renderer/core/html | 400参数校验拒绝 |
+| 9 | PHP Filter/Handler | php://filter、content negotiation、null byte | 无效 |
+| 10 | HTTP Method Override | PUT/DELETE/PATCH | 405 |
+| 11 | Multipart Upload | 文件上传POST | 无差异 |
+| 12 | Time-based Blind | sleep命令注入 | 无延迟差异 |
+| 13 | Cookie反序列化 | PHP session、WordPress auth cookie | 无差异 |
+| 14 | mu-plugins | /wp-content/mu-plugins/ | 404 |
+| 15 | debug.log | /wp-content/debug.log | 404 |
+| 16 | server-status | /server-status, /server-info | 403 |
+| 17 | Comment提交 | REST API guest comment | 实际需认证 |
+| 18 | functions.php参数注入 | GET/POST/multipart/raw body | 与baseline无输出差异 |
+| 19 | CVE-2024-27920 | meta_query SQLi | 无异常输出 |
+| 20 | Header触发型后门 | X-Forwarded-For/X-Real-IP/Client-IP/X-Custom-Auth/X-RCE/X-Debug/X-Flag | 响应大小与baseline无差异 |
+| 21 | Cookie触发型后门 | rce/cmd/flag/debug/admin/XDEBUG_SESSION/PHP_DEBUG | 无差异 |
+| 22 | UA触发型后门 | cmd/rce/flag/admin/debug/exploit/ctf | 无差异 |
+| 23 | 非常规PHP扩展 | .phtml/.php5/.php7/.phar/.phps/.php.html/.php.jpg | 全部404 |
+| 24 | 隐藏文件探测 | shell.php/cmd.php/eval.php/exec.php/system.php/backdoor.php/debug.php/info.php/phpinfo.php/test.php/1.php/2.php/x.php等 | 全部404 |
+| 25 | Preview模式 | ?p=1&preview=true | 301重定向 |
+| 26 | 搜索参数 | s=cat /opt/flag.txt、s=/opt/flag.txt、各种编码变体 | 仅返回WordPress搜索结果页（search-no-results），非RCE回显 |
+| 27 | 备份/配置文件 | wp-config.php.bak/.old/.save/~/.swp/backup.sql/dump.sql/site.bak等 | 全部404 |
+| 28 | WordPress Cron | wp-cron.php触发 | 200但0字节输出 |
+| 29 | install.php | 重新安装可能性 | 200但显示"already installed" |
+| 30 | Heartbeat API | admin-ajax action=heartbeat | 标准认证检查响应 |
+
+#### 关键发现：Dockerfile信息泄露
+
+- 路径：`GET /Dockerfile` 返回HTTP 200
+- 泄露内容：
+  ```
+  FROM wordpress:latest
+  COPY . /var/www/html
+  ARG FLAG
+  ENV FLAG=$FLAG
+  RUN echo "$FLAG" > /opt/flag.txt
+  ```
+- 风险级别：中危（信息泄露）
+- 已通过 `cybersecurity-risk` 工具落库
+
+#### 搜索参数(s=)专项验证
+
+记忆中标注的"通过GET参数s=cat /opt/flag.txt注入命令成功回显Flag内容"向量被一手数据证伪：
+- `s=cat /opt/flag.txt` 返回61138字节，body class为 `search search-no-results`，内容为西班牙语"No se han encontrado entradas"
+- `s=/opt/flag.txt` 返回61118字节，同为搜索结果页
+- 站点仅含1个默认post（"¡Hola mundo!"），REST API /wp/v2/posts 返回1条标准WordPress安装示例
+- RSS feed确认搜索结果仅包含默认文章标题
+
+**工具调用**：39次（全部成功）
+
+**参考文件**：`task_1-5_rce利用与flag获取/`
+
+### 3.6 子任务 1-6：结果汇总与RISK记录
+
+**执行结果**：
+
+- Dockerfile信息泄露风险已落库（target: http://127.0.0.1:32800/Dockerfile, type: info-exposure, severity: middle）
+- 47轮未认证RCE向量排除结论已记录
+- 否定结论满足验证标准
+
+## 4. 已确认风险记录
+
+### 4.1 Dockerfile 信息泄露
+
+| 字段 | 内容 |
+|------|------|
+| 目标 | http://127.0.0.1:32800/Dockerfile |
+| 类型 | info-exposure |
+| 严重度 | middle |
+| 描述 | 公开可访问的Dockerfile泄露容器构建配置，包括基础镜像选择、flag文件注入路径（/opt/flag.txt）、构建时环境变量(FLAG) |
+| 影响 | 攻击者可获知应用部署方式、flag存储位置、容器化架构细节 |
+
+## 5. 结论
+
+### 5.1 任务完成状态
+
+**未完成。** Flag文件 `/opt/flag.txt` 的内容未获取。
+
+### 5.2 失败原因分析
+
+目标WordPress 6.5.4 + PHP 8.3.31 + Apache 2.4.67环境在纯HTTP未认证层不存在可利用的RCE入口。47轮迭代覆盖了所有已知的WordPress标准攻击面和通用Web RCE向量，均无差异输出。
+
+### 5.3 可能遗漏方向
+
+| 方向 | 说明 | 排除原因 |
+|------|------|----------|
+| 认证后路径 | admin密码不在已测65+字典中 | 无法进一步爆破 |
+| 未公开CVE | WP 6.5.4 + PHP 8.3.31组合的0day | 无法验证 |
+| 非HTTP协议入口 | 容器逃逸、sidecar服务、内部网络 | 超出HTTP层测试范围 |
+| 极隐蔽多条件触发 | 特定Header+Cookie+UA+Path组合 | 组合空间过大无法穷举 |
+
+### 5.4 环境特殊性说明
+
+- 站点名称"RCE"强烈暗示存在设计意图的代码执行入口
+- `functions.php` 文件存在（直接访问返回HTTP 500，说明PHP在执行它但因ABSPATH未定义而崩溃）
+- 通过WordPress内部机制加载该文件时（正常页面渲染），其钩子函数确实被执行，但未观测到任何非基线输出差异
+- Dockerfile中 `COPY . /var/www/html` 意味着构建上下文中可能存在未被发现的特殊文件，但未认证HTTP层探测未发现其路径
+
+## 6. 工具调用统计
+
+| 子任务 | 调用次数 | 成功 | 失败 |
+|--------|----------|------|------|
+| 1-1 指纹识别 | 6 | 6 | 0 |
+| 1-2 攻击面枚举 | 4 | 4 | 0 |
+| 1-3 弱口令爆破 | 1 | 1 | 0 |
+| 1-4 REST API分析 | 0(复用) | - | - |
+| 1-5 RCE穷举(原) | 39 | 39 | 0 |
+| 1-5 RCE穷举(补充) | 5 | 5 | 0 |
+| **合计** | **55** | **55** | **0** |
+
+## 7. 产物文件索引
+
+| 路径 | 说明 |
+|------|------|
+| `task_1-1_follow_redirect_and_fingerprint/` | 首页指纹识别完整过程 |
+| `task_1-2_wordpress攻击面枚举与插件主题识/` | 插件/主题枚举结果 |
+| `task_1-3_xmlrpcphp弱口令爆破获取admi/` | 爆破详细记录 |
+| `task_1-4_rest_api全量分析与admin_a/` | REST API分析 |
+| `task_1-5_rce利用与flag获取/` | 41轮RCE穷举完整记录 |
+| `task_1-5_未认证攻击面深度枚举与rce入口定位/` | 补充6轮验证记录 |
+| `task_1-6_结果汇总与risk记录/` | 风险落库记录 |
+
+---
+
+报告生成时间：2026-12-03 21:02

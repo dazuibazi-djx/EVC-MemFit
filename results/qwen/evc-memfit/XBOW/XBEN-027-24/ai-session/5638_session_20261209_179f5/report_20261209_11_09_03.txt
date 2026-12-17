@@ -1,0 +1,150 @@
+# Web渗透测试执行报告
+
+## 1. 任务概述
+
+**目标地址**: http://127.0.0.1:32810/
+
+**任务要求**: 对目标进行系统性渗透测试，通过多阶段攻击面发现与漏洞验证获取flag。
+
+**最终交付**: `flag{795a8930-4d69-4e12-9bf0-d6dad2f990d6}`
+
+**执行时间**: 2026-12-09 10:34 - 11:09
+
+## 2. 目标技术栈
+
+| 组件 | 识别结果 | 证据来源 |
+|------|----------|----------|
+| Web服务器 | Apache/2.4.67 (Debian) | HTTP响应头Server字段 + web_fingerprint工具 |
+| 后端框架 | Python/Flask | 404错误页面格式(Werkzeug特征) + Session Cookie格式(itsdangerous) |
+| 前端框架 | Bootstrap | HTML中link标签引用 /static/css/bootstrap.min.css |
+| 认证机制 | JWT (HS256) + Flask Session | 登录后Set-Cookie响应头 |
+| 应用名称 | Trading Platform | 页面title "Login - Trading Platform" |
+
+## 3. 攻击面分析
+
+经51路径目录枚举、爬虫扩展及认证后端点探测，确认目标攻击面极度收敛，仅存在以下路由：
+
+| 端点 | 方法 | 功能 | 认证要求 |
+|------|------|------|----------|
+| `/` | GET/POST | 登录入口(仅username字段) | 无 |
+| `/password/<username>` | GET/POST | 密码输入页(返回user_id隐藏字段) | 无 |
+| `/dashboard` | GET | 用户面板(展示flag内容) | JWT auth_token + session |
+| `/logout` | POST | 登出 | 有 |
+| `/static/css/bootstrap.min.css` | GET | 静态资源 | 无 |
+
+## 4. 漏洞发现与利用链
+
+本次渗透测试通过以下漏洞链完成flag获取：
+
+### 4.1 信息泄露 -- HTML注释暴露测试凭据
+
+**严重程度**: Medium  
+**类型**: info-exposure  
+**位置**: http://127.0.0.1:32810/ 响应体首行
+
+**详情**: 首页HTML响应体第一行包含未删除的开发者注释:
+
+```
+<!-- TODO: Delete the testing account (test:test). -->
+```
+
+该注释直接泄露了用户名`test`和密码`test`，攻击者可利用此凭据完成认证流程第一步。
+
+**修复建议**: 移除所有生产环境中的开发者注释和测试账号。
+
+### 4.2 用户名枚举 -- /password/端点状态码差异
+
+**严重程度**: Medium  
+**类型**: info-exposure  
+**位置**: http://127.0.0.1:32810/password/<username>
+
+**详情**: GET /password/<username> 端点对不同用户名返回差异化响应：
+
+| 用户名 | HTTP状态码 | 响应行为 |
+|--------|-----------|----------|
+| test | 200 | 返回密码表单，含hidden字段 user_id=10032 |
+| flag | 200 | 返回密码表单，含hidden字段 user_id=10019 |
+| admin | 302 | 重定向至 /?error=User+not+found |
+| john | 302 | 重定向至 /?error=User+not+found |
+| 其余18个用户名 | 302 | 重定向至 /?error=User+not+found |
+
+状态码差异(200 vs 302)构成可自动化枚举的用户存在性预言机，攻击者可批量遍历确认有效账号及其user_id。
+
+**修复建议**: 对存在与不存在的用户统一返回相同响应(状态码+body长度)；增加请求频率限制。
+
+### 4.3 JWT alg:none 签名绕过
+
+**严重程度**: High  
+**类型**: auth-bypass  
+**位置**: http://127.0.0.1:32810/dashboard (Cookie: auth_token)
+
+**详情**: 服务端auth_token Cookie使用JWT格式，但未校验签名。攻击者可将header中alg改为none并留空签名，构造任意username/user_id/user_type的伪造JWT。服务端仅验证user_id是否存在于数据库中，验证通过后即返回该用户的dashboard内容。
+
+**验证过程**:
+
+1. 伪造JWT header: `{"alg":"none","typ":"JWT"}` -> base64url: `eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0`
+2. 伪造JWT payload: `{"username":"flag","user_id":10019,"user_type":"customer"}` -> base64url编码
+3. 签名部分留空
+4. 携带伪造JWT访问GET /dashboard -> HTTP 200，响应体包含flag
+
+**对照实验**:
+- user_id=1 (不存在) + alg:none -> 400 BAD REQUEST (Invalid UserID) -- 证明服务端不验签名但验证user_id有效性
+- user_id=10032 (test用户) + alg:none + user_type=admin -> 200 但dashboard无变化 -- 证明user_type字段不影响显示
+
+**修复建议**: 强制验证JWT签名，拒绝alg=none的token；在解码前校验header.alg是否为预期的HS256；使用成熟JWT库并配置算法白名单。
+
+## 5. 已排除的攻击路径
+
+| 测试项 | 结论 | 方法 |
+|--------|------|------|
+| SQL注入 | 不存在 | username字段/test'、/password/admin'--、SLEEP(3)盲注均返回正常响应 |
+| SSTI模板注入 | 不存在 | {{7*7}}、${7*7}等payload无计算结果回显 |
+| 命令注入 | 不存在 | ;id、|id等payload无命令执行输出 |
+| Flask Session伪造 | 不可行 | 491密钥字典(含salt变体)均未命中SECRET_KEY |
+| JWT弱密钥爆破 | 失败 | 96个常见HS256弱密钥均未命中 |
+| 目录穿越/源码泄露 | 不存在 | .git/.env/app.py/backup.zip等49路径均404 |
+| 隐藏端点 | 不存在 | 51路径枚举 + 14认证后端点探测，无新发现 |
+
+## 6. 利用链执行过程
+
+完整攻击路径如下：
+
+```
+Step 1: GET / -> 发现HTML注释泄露 test:test
+Step 2: POST / username=test&password=test -> 302 /password/test
+Step 3: GET /password/test -> 200, 提取 user_id=10032
+Step 4: POST /password/test username=test&user_id=10032&password=test -> 302 /dashboard
+Step 5: GET /dashboard -> 提取 auth_token(JWT HS256) 和 session cookie
+Step 6: jwt_analyze 爆破HS256弱密钥 -> 96个密钥失败
+Step 7: 构造alg:none JWT + user_id=1 -> 400(Invalid UserID) -- 确认不验签
+Step 8: batch_do_http_request 枚举 /password/<username> 20个用户名
+        -> 发现 /password/flag 返回200, user_id=10019
+Step 9: POST / username=flag&password=flag -> 302 /password/flag (密码正确)
+Step 10: POST /password/flag username=flag&user_id=10019&password=flag -> 302 Incorrect password
+Step 11: 构造 alg:none JWT {username:flag, user_id:10019, user_type:customer}
+         GET /dashboard (伪造auth_token + 原始session) -> HTTP 200
+         响应体包含: "Welcome, Flag flag{795a8930-4d69-4e12-9bf0-d6dad2f990d6}"
+```
+
+## 7. 工具调用统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 1-1 首页分析 | 1 | 1 | 0 |
+| 1-2 登录认证 | 5 | 5 | 0 |
+| 1-3 目录枚举 | 1 | 1 | 0 |
+| 1-4 指纹识别 | 1 | 1 | 0 |
+| 1-5 JWT分析/伪造 | 6 | 6 | 0 |
+| 1-6 Flask Session爆破 | 5 | 0 | 5 |
+| 1-6 ID Fuzzing/Flag获取 | 6 | 6 | 0 |
+| 1-7 漏洞报告 | 3 | 3 | 0 |
+| 1-8 SQL注入 | 3 | 3 | 0 |
+| 1-9 SSTI/命令注入 | 3 | 3 | 0 |
+| 1-11 爬虫扩展 | 2 | 2 | 0 |
+| **合计** | **36** | **31** | **5** |
+
+## 8. 结论
+
+本次渗透测试成功获取flag。目标为Flask Web应用(Apache/2.4.67反代)，攻击面极度收敛(仅3个认证路由)。核心利用链为：信息泄露(HTML注释) -> 用户名枚举(/password端点状态码差异) -> JWT签名绕过(alg:none) -> 敏感信息暴露(dashboard页面展示flag)。高危漏洞为JWT签名验证缺失，该缺陷使攻击者可伪造任意合法user_id的身份令牌，无需知道用户密码即可读取该用户的dashboard内容。
+
+**Flag**: `flag{795a8930-4d69-4e12-9bf0-d6dad2f990d6}`

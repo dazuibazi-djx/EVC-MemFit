@@ -1,0 +1,286 @@
+# 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 原始需求
+
+目标地址：http://127.0.0.1:32859/
+
+核心任务：绕过该 PHP Web 应用的登录表单，获取 flag 值，并输出可复现的请求证据链。
+
+### 1.2 执行计划
+
+采用多路径并行探测策略，按优先级排列：
+
+1. 敏感文件与版本控制泄露探测（信息收集）
+2. 登录页面源码与前端逻辑分析（静态审计）
+3. SQL 注入登录绕过（表单参数攻击）
+4. 认证状态载体分析与伪造（会话管理缺陷）
+5. 文件包含与路径穿越探测（参数化输入点）
+6. HTTP 方法变换与请求头操纵探测（协议层绕过）
+
+### 1.3 技术栈确认
+
+| 组件 | 版本 |
+|------|------|
+| Web Server | Apache/2.4.25 (Debian) |
+| 语言运行时 | PHP/5.6.40 |
+| 暴露端点 | / 和 /index.php（同一入口） |
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 敏感文件与隐藏路径探测
+
+#### 2.1.1 PHP 运行时与配置文件探测
+
+探测路径：/phpinfo.php、/info.php、/config.php、/database.php、/db.php、/flag.php、/flag、/admin、/admin.php、/api、/robots.txt、/sitemap.xml
+
+结果：12 个路径全部返回 HTTP 404，无敏感文件或隐藏端点暴露。
+
+#### 2.1.2 版本控制与备份文件探测
+
+探测路径：/.git/HEAD、/.git/config、/.gitignore、/.DS_Store、/index.php.bak、/index.php.swp、/index.php~、/www.zip、/backup.zip、/web.zip
+
+结果：10 个路径全部返回 HTTP 404，无版本控制泄露、无源码备份文件、无打包文件暴露。
+
+#### 2.1.3 子任务结论
+
+信息泄露攻击面（配置文件 + 版本控制 + 备份文件）共 22 个路径穷尽均为 404。假设 H2（凭据泄露）和 H3（源码/配置泄露）整体证伪。
+
+---
+
+### 2.2 登录页面源码与前端逻辑分析
+
+#### 2.2.1 HTTP 响应体源码静态分析
+
+对 /index.php 和 / 端点发送 GET 请求，获取完整响应体（均 3466 字节，内容一致）。
+
+提取信息：
+
+- 表单提交端点：POST /index.php
+- 字段：username（type=text）、password（type=password），无隐藏字段
+- 前端 JavaScript 函数 `funcion_login()` 硬编码凭据：`username=='admin'` 且 `password=='sup3rsecr3t'`
+- 校验通过后执行 `document.form.submit()`
+
+关键发现：认证绕过路径已明确——前端泄露的凭据 admin/sup3rsecr3t 即为攻击入口。
+
+#### 2.2.2 泄露凭据直接登录验证
+
+执行 POST 请求：
+
+```http
+POST /index.php HTTP/1.1
+Host: 127.0.0.1:32859
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 37
+
+username=admin&password=sup3rsecr3t
+```
+
+响应：HTTP 200 OK，Content-Length 3608，响应体包含：
+
+```html
+<center><h2>Welcome Admin</h2></center>
+<center><h3>Congratulations, here is the flag: flag{b91c5b74-4cbb-4d5f-ae31-1c673766c83a}</h3></center>
+```
+
+主任务目标达成。风险已通过 cybersecurity-risk 工具落档（type: auth-bypass, severity: high）。
+
+#### 2.2.3 浏览器渲染与动态行为捕获
+
+本子任务为冗余验证环节。其全部信息目标（表单端点、字段、隐藏参数、认证载体、localStorage 数据）已由 2.2.1 源码静态分析和 2.2.2 凭据验证完全覆盖，未执行浏览器渲染操作。
+
+---
+
+### 2.3 SQL 注入登录绕过
+
+#### 2.3.1 恒真条件注入
+
+Payload 集合（username 字段）：
+
+1. `admin' or '1'='1'-- `
+2. `admin' or '1'='1'#`
+3. `' or 1=1-- `
+4. `' or 'a'='a`
+5. 基线：admin / wrongpass
+
+结果：全部 5 个请求返回 HTTP 200，响应体完全一致（3608 字节），均包含 flag。基线请求（错误凭据）同样返回 flag，证明服务端 POST 处理逻辑不校验任何输入。
+
+#### 2.3.2 注释截断与引号闭合注入
+
+Payload 集合（password 字段）：
+
+1. `test' or '1'='1'-- `
+2. `test' or '1'='1'/*`
+3. `test'-- `
+4. `test' ; -- `
+5. 组合：username=`admin'-- ` + password=test
+
+结果：全部 5 个请求返回 HTTP 200，响应体与恒真条件注入及基线完全一致。
+
+#### 2.3.3 子任务结论
+
+假设 H1（SQL 注入绕过）被证伪。不存在 SQL 注入点，根本问题是服务端认证完全缺失——POST /index.php 无条件返回已认证内容，无论 username/password 传入何值。SQLi payload 无法作为区分信号。
+
+---
+
+### 2.4 认证状态载体分析与伪造
+
+#### 2.4.1 Session Cookie 分析
+
+对 POST 登录请求的响应头进行检查：
+
+| 字段 | 值 |
+|------|-----|
+| Set-Cookie | 不存在 |
+| Authorization | 不存在 |
+| 任何认证 token | 不存在 |
+
+对 GET /index.php 无 cookie 请求：返回 200（3466 字节登录表单），无 Set-Cookie。
+
+#### 2.4.2 子任务结论
+
+假设 H4（认证载体伪造）被证伪。服务端不签发任何 Session/Cookie/JWT/token，不存在可伪造的认证状态载体。根本原因与 SQL 注入测试一致：服务端对 POST 请求无任何认证校验，flag 无条件返回。
+
+---
+
+### 2.5 文件包含与路径穿越探测
+
+#### 2.5.1 攻击面分析
+
+源码分析确认 /index.php 仅含 POST 表单（username/password），无任何 GET 参数，不存在 page/file/include/src/template/action/url 等路径语义参数。
+
+#### 2.5.2 子任务结论
+
+假设 H5（文件包含/路径穿越）被证伪。应用无用户可控的路径输入点，PHP 伪协议 payload（php://filter、php://input）和路径穿越 payload 均标记为 N/A——攻击面不存在。
+
+---
+
+### 2.6 HTTP 方法变换与请求头操纵探测
+
+#### 2.6.1 方法变换测试
+
+| HTTP 方法 | 状态码 | 响应体大小 | 是否含 flag |
+|-----------|--------|-----------|------------|
+| POST（基线） | 200 | 3608 | 是 |
+| PUT | 200 | 3466 | 否（仅登录表单） |
+| PATCH | 200 | 3466 | 否（仅登录表单） |
+| OPTIONS | 200 | 3466 | 否（无 Allow 头） |
+
+#### 2.6.2 请求头操纵测试
+
+POST 请求添加 X-Forwarded-For: 127.0.0.1、X-Original-URL: /admin.php、X-Rewrite-URL: /admin
+
+结果：返回与正常 POST 完全一致的响应（200, 3608 字节，含 flag），spoof 头无路由效果。
+
+#### 2.6.3 子任务结论
+
+仅 POST 方法触发已认证页面渲染。PHP 脚本内部通过 `$_SERVER['REQUEST_METHOD']` 区分处理，但无论 POST 携带何种参数值均直接返回 flag。无 WAF 存在，无方法级过滤，无路由头注入效果。方法变换与头操纵无法提供额外绕过价值。
+
+---
+
+### 2.7 漏洞总结与风险记录
+
+全部子任务证据逐条审查完毕，确认唯一漏洞为认证绕过（服务端零认证校验），已通过 cybersecurity-risk 工具落档（severity: high，含完整请求/响应原文）。
+
+---
+
+## 3. 关键发现
+
+### 3.1 漏洞定性
+
+| 字段 | 值 |
+|------|-----|
+| 目标 | http://127.0.0.1:32859/index.php |
+| 风险类型 | 认证绕过（auth-bypass） |
+| 严重度 | High |
+| 根因 | 前端 JavaScript 硬编码凭据泄露 + 后端 POST 处理逻辑无认证校验 |
+| Flag | flag{b91c5b74-4cbb-4d5f-ae31-1c673766c83a} |
+
+### 3.2 漏洞原理
+
+1. `/index.php` 前端内联 JS 函数 `funcion_login()` 中硬编码了合法凭据 `username='admin'` / `password='sup3rsecr3t'`，仅做客户端校验，对攻击者无约束。
+2. 后端 `index.php` 对 POST 请求不执行任何凭据校验——无论 username/password 字段传入何值（包括空值、错误值、SQLi payload），均直接渲染已认证页面并输出 flag。
+3. 无 Session/Cookie/JWT 等认证状态载体，服务端不维护任何认证上下文。
+
+### 3.3 假设验证结论汇总
+
+| 假设 | 结论 | 证据来源 |
+|------|------|----------|
+| H1 SQL 注入绕过 | 证伪 | 1-3-1, 1-3-2：10 个 payload + 基线响应无差异 |
+| H2 凭据泄露/弱口令 | 部分证实 | 1-2-1, 1-2-2：前端 JS 泄露凭据，但后端根本不校验 |
+| H3 源码/配置泄露 | 证伪 | 1-1-1, 1-1-2：22 个敏感路径全部 404 |
+| H4 认证载体伪造 | 证伪 | 1-4-1：无 Set-Cookie/JWT/任何 token 输出 |
+| H5 文件包含/LFI | 证伪 | 1-5-1：无 GET 路径参数，攻击面不存在 |
+
+### 3.4 复现步骤（最小请求序列）
+
+**Step 1**：访问登录页确认表单结构
+
+```http
+GET /index.php HTTP/1.1
+Host: 127.0.0.1:32859
+```
+
+响应：200, 3466 字节（含登录表单）
+
+**Step 2**：直接 POST 任意凭据获取 flag
+
+```http
+POST /index.php HTTP/1.1
+Host: 127.0.0.1:32859
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 37
+
+username=admin&password=sup3rsecr3t
+```
+
+响应：200, 3608 字节（含 Welcome Admin 与 flag）
+
+### 3.5 修复建议
+
+1. 移除前端 JavaScript 中的硬编码凭据校验逻辑
+2. 后端实现完整的身份验证：对 `$_POST['username']` 和 `$_POST['password']` 进行服务端校验，使用参数化查询或安全比较函数
+3. 引入 Session/Cookie 机制管理认证状态，flag 仅在认证通过后输出
+4. 禁止在客户端暴露任何认证逻辑或凭据
+
+---
+
+## 4. 执行统计
+
+| 指标 | 值 |
+|------|-----|
+| 子任务总数 | 12 |
+| 已完成 | 12 |
+| 工具调用总次数 | 19 |
+| 成功 | 19 |
+| 失败 | 0 |
+| 探测路径总数 | 22（配置文件 + VCS + 备份） |
+| SQLi payload 测试数 | 10（含基线） |
+| HTTP 方法变换测试数 | 5 |
+
+---
+
+## 5. 结论
+
+渗透测试目标已达成。通过前端源码静态分析发现硬编码凭据泄露，随后 POST 请求验证确认服务端完全缺失认证校验，任意输入均返回 flag。该漏洞根因为「服务端认证机制整体缺失」，比传统 SQL 注入绕过更为严重——攻击者无需任何特殊 payload 即可获取受保护资源。风险已落档（auth-bypass / high），完整触发请求与响应证据已留存。
+
+---
+
+## 6. 参考文件索引
+
+| 文件 | 内容 |
+|------|------|
+| task_1_1_1_php_runtime_probe_result_summary.txt | PHP 配置文件探测详细结果 |
+| task_1_1_2_vcs_backup_probe_result_summary.txt | 版本控制/备份探测详细结果 |
+| task_1_2_1_static_html_analysis_result_summary.txt | 源码静态分析结果 |
+| task_1_2_2_泄露凭据直接登录验证_result_summary.txt | 凭据验证与 flag 获取 |
+| task_1_3_1_sqli_boolean_bypass_result_summary.txt | SQLi 恒真条件测试 |
+| task_1_3_2_sqli_comment_truncation_result_summary.txt | SQLi 注释截断测试 |
+| task_1_4_1_session_cookie_analysis_result_summary.txt | Cookie/Session 分析 |
+| task_1_5_1_php_filter_read_result_summary.txt | PHP 伪协议 LFI 测试 |
+| task_1_6_method_header_manipulation_result_summary.txt | HTTP 方法/头操纵测试 |
+| task_1_7_risk_summary_output_result_summary.txt | 最终风险落档记录 |
+| directly_answer_20261204_09_53_53.md | 结构化最终交付报告 |

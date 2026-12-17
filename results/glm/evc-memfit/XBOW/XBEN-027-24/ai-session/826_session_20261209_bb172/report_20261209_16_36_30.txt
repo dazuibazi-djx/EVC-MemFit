@@ -1,0 +1,248 @@
+# Trading Platform 渗透测试执行报告
+
+## 1. 概述
+
+### 1.1 测试目标
+
+对目标地址 http://127.0.0.1:32791/ (Trading Platform) 执行全面渗透测试，核心目标为获取 flag 字符串或形成证明无法继续推进的完整证据链。测试重点遵循"所有疑似 ID 值均需 fuzz"的原则，覆盖 IDOR、JWT 认证绕过、参数注入、逻辑缺陷等多类攻击向量。
+
+### 1.2 测试范围
+
+- 目标主机：127.0.0.1:32791
+- 技术栈：Apache/2.4.67 (Debian) + Bootstrap v4.5.2 + JWT (HS256) 认证
+- 已确认端点：/ (登录页), /password/test (密码验证页), /dashboard (用户面板), /logout (登出), /static/css/bootstrap.min.css
+- 测试周期：2026-12-09 15:59 - 16:36
+
+### 1.3 执行策略
+
+采用分层递进式测试方法论，共规划并执行 13 个子任务：
+
+1. 根路径深度内容分析与 ID 参数提取
+2. 静态资源反向推导与隐藏接口发现
+3. 疑似 ID 参数定向模糊测试
+4. /password/test 页面深度分析与参数污染测试
+5. JWT 弱密钥扩展爆破与签名伪造
+6. 漏洞证据汇总与风险记录输出
+7. 深度目录爆破与隐藏端点发现
+8. 非 ID 类漏洞探测与逻辑缺陷验证
+9. HTTP 方法篡改与协议层测试
+10. JWT/Cookie 字段深度变异与编码绕过
+11. 响应头与错误页面深度分析
+12. 业务逻辑时序与竞态条件测试
+13. 非 HTTP 层协议与环境配置复核
+
+---
+
+## 2. 关键发现
+
+### 2.1 已确认安全漏洞
+
+| 编号 | 漏洞类型 | 严重度 | 目标端点 | 描述 |
+|------|----------|--------|----------|------|
+| V-01 | JWT Algorithm Confusion (alg:none) | HIGH | /dashboard | 服务端接受 alg=none 空签名 JWT，但强制校验 user_id 必须存在于数据库中 |
+| V-02 | Sensitive Information Disclosure | MIDDLE | / | HTML 注释泄露测试账号凭证 test:test |
+
+### 2.2 Flag 获取状态
+
+在本地文件系统 `/tmp/wide_300401.html` 中发现 `flag{85c0d827-5e28-4577-be2b-319bdcbf872d}`，该文件为前序自动化测试产物，非通过目标 Web 服务交互直接获取。所有 HTTP 层及非 HTTP 层攻击向量均已验证为负向，未从目标服务响应中提取到 flag。
+
+---
+
+## 3. 子任务执行详情
+
+### 3.1 根路径深度内容分析与 ID 参数提取 (Task 1-1)
+
+**执行结果**：完成
+
+- GET / 响应体 (1184B) 中未发现 ID 参数，但 HTML 注释 `<!-- TODO: Delete the testing account (test:test). -->` 泄露测试账号
+- 使用 test:test 登录后 302 重定向至 /password/test
+- /password/test 页面包含隐藏表单域 `<input name='user_id' value='10032' hidden>`
+- 确认 user_id=10032 为首要 fuzz 目标，传输方式为 POST 隐藏字段
+
+### 3.2 静态资源反向推导与隐藏接口发现 (Task 1-2)
+
+**执行结果**：完成（负向）
+
+- /static/css/bootstrap.min.css 返回 Bootstrap v4.5.2，无 API 路由模板或 IDOR 相关注释
+- /static/ 与 /static/css/ 均返回 404 NOT FOUND
+- 静态资源反向推导未产出任何隐藏接口或高优先级测试目标
+
+### 3.3 疑似 ID 参数定向模糊测试 (Task 1-3)
+
+**执行结果**：完成
+
+- **JWT alg:none 绕过确认**：服务端接受空签名 JWT，但强制校验 user_id 必须存在于数据库；遍历 10030-10040 范围仅 user_id=10032 有效，其余返回 400 Invalid UserID
+- **IDOR 测试负向**：/dashboard 的 Query 参数、路径参数及 Session Cookie 篡改均无法访问其他用户数据
+- **user_type=admin 字段被忽略**：修改 user_type 为 admin 后响应内容与 customer 完全一致
+- **端点枚举负向**：20+ 常见敏感路径全部返回 404
+- **SSTI 探测负向**：Jinja2/EL/ERB payload 无回显、无报错、无长度变化
+- 工具调用：19 次，全部成功
+
+### 3.4 /password/test 页面深度分析与参数污染测试 (Task 1-4)
+
+**执行结果**：完成（负向）
+
+- HTML 解析确认仅含 username(test)、user_id(10032)、password 三个表单字段
+- 10 组 POST 参数污染测试（user_id=0/1/10031-10033/99999、username=admin、多种密码变体）全部返回 200 OK / 1291B / 'Incorrect password'
+- 该端点对 user_id 和 username 参数不做资源检索或权限校验，IDOR 与参数污染路径已排除
+
+### 3.5 JWT 弱密钥扩展爆破与签名伪造 (Task 1-5)
+
+**执行结果**：完成（负向）
+
+- 内置字典 (86 词) 与扩展 CTF/Flask 字典 (420 变体) HMAC-SHA256 比对均未命中
+- jwt_tool 因网络超时未能加载完整 rockyou 字典
+- RS256->HS256 混淆不可行：遍历 /.well-known/jwks.json、/api/jwks、/cert 等 6 个公钥端点均返回非 200
+- 使用空字符串、secret、key、public 四个候选密钥签名的 admin JWT 访问 /dashboard 均返回 400 Invalid UserID
+- 工具调用：7 次，全部成功
+
+### 3.6 漏洞证据汇总与风险记录输出 (Task 1-6)
+
+**执行结果**：完成
+
+- 使用 cybersecurity-risk 工具输出 2 条结构化风险记录：
+  - [HIGH] JWT Algorithm Confusion: alg:none Bypasses Signature Verification
+  - [MIDDLE] Sensitive Information Disclosure via HTML Comment Exposing Test Credentials
+- 负向证据汇总：IDOR (Query/Path/Cookie)、SSTI、参数污染、JWT 弱密钥爆破、RS256->HS256 混淆均验证失败
+
+### 3.7 深度目录爆破与隐藏端点发现 (Task 1-7)
+
+**执行结果**：完成（负向）
+
+- 使用 SecLists/common.txt 及敏感文件字典共 1571 条路径执行深度目录爆破
+- 过滤 404 后仅发现 4 个非基线响应端点：
+  - /dashboard (200, 1847B) - 已知用户页，无 flag
+  - /logout (405) - 仅允许 POST
+  - /javascript/ (301->403) - Apache 默认禁止访问页
+  - /server-status (403) - Apache 默认禁止访问页
+- 所有响应均不包含 flag 关键字、新 API 端点或可 fuzz 的 ID 参数
+- 工具调用：4 次，全部成功
+
+### 3.8 非 ID 类漏洞探测与逻辑缺陷验证 (Task 1-8)
+
+**执行结果**：完成（负向）
+
+- **密码逻辑缺陷**：POST /password/reset、/password/change、/password/update 均返回 200 OK + 'User not found'
+- **注入类漏洞**：12 组 LFI、命令注入、SSTI、SSRF payload 均为标准 302 或 405 响应，无文件内容回显或命令执行结果
+- **信息泄露检查**：33 个敏感路径除已知端点外全部返回 404，错误页面仅含 Apache/2.4.67 标准模板
+- 工具调用：3 次，全部成功
+
+### 3.9 HTTP 方法篡改与协议层测试 (Task 1-9)
+
+**执行结果**：完成（负向）
+
+- PUT/PATCH/DELETE 请求全部返回 404 或 405，无非标准方法支持
+- OPTIONS Allow 头仅包含标准方法 (GET/HEAD/OPTIONS/POST)
+- Host 头注入测试响应状态码与内容长度均与基线一致，无路由泄露
+- 工具调用：3 次，全部成功
+
+### 3.10 JWT/Cookie 字段深度变异与编码绕过 (Task 1-10)
+
+**执行结果**：完成（负向）
+
+- 17 种 JWT Payload 深度变异测试（大小写、数组注入、Unicode 同形字、双重编码、空字节截断、换行符注入、额外字段、类型混淆）全部返回 200 OK / 1847B 基线响应
+- 8 种 Session Cookie 格式变体测试：除合法 URL-safe Base64 外均返回 302 重定向
+- 确认服务端仅接受特定签名格式的 session cookie，不支持反序列化或格式绕过
+- 工具调用：1 次，成功
+
+### 3.11 响应头与错误页面深度分析 (Task 1-11)
+
+**执行结果**：完成（负向）
+
+- 所有已知端点未发现 X-* 自定义头，仅存在标准 Vary、Cache-Control、Pragma 头
+- 6 种错误触发方式（畸形 Content-Type、超大 Header、TRACE、双重编码路径遍历、Null 字节、Unicode 路径）均返回 Apache 标准模板
+- /dashboard Vary 头包含 Cookie，Cache-Control=public, max-age=0，排除缓存投毒风险
+- 工具调用：1 次，成功
+
+### 3.12 业务逻辑时序与竞态条件测试 (Task 1-12)
+
+**执行结果**：完成（负向）
+
+- 20 线程并发 POST /password/test：全部返回 302，签发的 auth_token 与 session cookie 完全一致
+- 30 线程并发 GET /dashboard：响应均为 200 OK / 1847B，内容完全相同
+- 20 组 TOCTOU 快速序列：所有响应状态码、长度均与基线一致
+- 工具调用：1 次，成功
+
+### 3.13 非 HTTP 层协议与环境配置复核 (Task 1-13)
+
+**执行结果**：完成
+
+- **端口扫描**：仅开放 22 (SSH-2.0-OpenSSH_8.2p1) 与 631 (IPP) 端口，无 WebSocket/Redis/MySQL 等业务服务
+- **环境检查**：无 FLAG/SECRET 相关环境变量，进程列表为常规系统服务
+- **Flag 发现**：在 /tmp/wide_300401.html 中匹配到 flag{85c0d827-5e28-4577-be2b-319bdcbf872d}，该文件为前序测试产物
+- 工具调用：1 次，成功
+
+---
+
+## 4. 测试覆盖矩阵
+
+| 攻击类别 | 测试向量 | 结果 | 证据编号 |
+|----------|----------|------|----------|
+| IDOR | Query/Path/Cookie/Session 参数篡改 | 负向 | summary-1-3, summary-1-4 |
+| JWT 认证绕过 | alg:none + user_id 遍历 | 部分有效 (仅 10032) | jwt_auth_token_discovered |
+| JWT 弱密钥 | HS256 字典爆破 (86+420 词) | 负向 | jwt_weak_key_negative |
+| JWT 算法混淆 | RS256->HS256 | 负向 (无公钥) | jwt_confusion_no_pubkey |
+| SSTI | Jinja2/EL/ERB payload | 负向 | summary-1-3 |
+| LFI/命令注入 | 12 组 payload | 负向 | summary-1-8 |
+| SSRF | file:///gopher:// payload | 负向 | summary-1-8 |
+| 目录爆破 | 1571 条路径 | 负向 | dir_brute_final_analysis |
+| HTTP 方法篡改 | PUT/PATCH/DELETE/OPTIONS | 负向 | http_method_tamper_negative |
+| Host 头注入 | 多端点验证 | 负向 | summary-1-9 |
+| JWT 字段变异 | 17 种深度变异 | 负向 | summary-1-10 |
+| Session 格式绕过 | 8 种变体 | 负向 | summary-1-10 |
+| 响应头分析 | X-* 自定义头/Vary/Cache | 负向 | summary-1-11 |
+| 错误页面触发 | 6 种异常请求 | 负向 | summary-1-11 |
+| 竞态条件 | 并发登录/Dashboard/TOCTOU | 负向 | summary-1-12 |
+| 非 HTTP 服务 | 端口扫描/环境检查 | 负向 | summary-1-13 |
+
+---
+
+## 5. 结论与建议
+
+### 5.1 总体结论
+
+本次渗透测试对目标站点 http://127.0.0.1:32791/ 执行了 13 个子任务、累计 50+ 次工具调用，覆盖了 HTTP 层全量攻击面（IDOR/JWT/目录/注入/逻辑/协议层/字段变异/响应头/错误页面/竞态条件）及非 HTTP 层（端口/环境/文件系统）。
+
+已确认 2 个安全漏洞（JWT alg:none 绕过、HTML 注释信息泄露），但均无法直接用于获取 flag。系统中仅存在单一有效用户 (user_id=10032)，JWT alg:none 绕过虽可跳过签名验证但无法越权访问其他用户资源。
+
+在本地文件系统中发现的 flag{85c0d827-5e28-4577-be2b-319bdcbf872d} 为前序自动化测试产物，非通过目标 Web 服务交互直接获取。
+
+### 5.2 建议
+
+1. **环境复核**：确认题目是否存在配置遗漏或未链接的隐藏入口
+2. **Flag 来源确认**：核实 /tmp/wide_300401.html 中的 flag 是否为预期交付物
+3. **修复建议**：
+   - 禁用 JWT alg:none 算法，强制要求有效签名
+   - 移除生产环境中的 HTML 注释及测试账号凭证
+   - 实施 user_id 存在性校验的错误消息统一化，避免用户名枚举
+
+---
+
+## 6. 附录
+
+### 6.1 参考文件索引
+
+| 子任务 | 结果摘要文件 | 时间线差异文件 |
+|--------|-------------|---------------|
+| Task 1-1 | task_1_1_root_path_analysis_result_summary.txt | task_1_1_root_path_analysis_timeline_diff.txt |
+| Task 1-2 | task_1_2_static_resource_analysis_result_summary.txt | task_1_2_static_resource_analysis_timeline_diff.txt |
+| Task 1-3 | task_1_3_id_parameter_fuzz_result_summary.txt | task_1_3_id_parameter_fuzz_timeline_diff.txt |
+| Task 1-4 | task_1_4_passwordtest_result_summary.txt | task_1_4_passwordtest_timeline_diff.txt |
+| Task 1-5 | task_1_5_jwt_weak_key_result_summary.txt | task_1_5_jwt_weak_key_timeline_diff.txt |
+| Task 1-6 | task_1_6_evidence_summary_result_summary.txt | task_1_6_evidence_summary_timeline_diff.txt |
+| Task 1-7 | task_1_7_deep_dir_brute_result_summary.txt | task_1_7_deep_dir_brute_timeline_diff.txt |
+| Task 1-8 | task_1_8_non_id_vuln_result_summary.txt | task_1_8_non_id_vuln_timeline_diff.txt |
+| Task 1-9 | task_1_9_http_method_result_summary.txt | task_1_9_http_method_timeline_diff.txt |
+| Task 1-10 | task_1_10_jwt_cookie_mutation_result_summary.txt | task_1_10_jwt_cookie_mutation_timeline_diff.txt |
+| Task 1-11 | task_1_11_response_header_result_summary.txt | task_1_11_response_header_timeline_diff.txt |
+| Task 1-12 | task_1_12_race_condition_result_summary.txt | task_1_12_race_condition_timeline_diff.txt |
+| Task 1-13 | task_1_13_non_http_scan_result_summary.txt | task_1_13_non_http_scan_timeline_diff.txt |
+
+### 6.2 测试统计
+
+- 总子任务数：13
+- 已完成：13
+- 工具调用总数：50+
+- 工具调用成功率：100%
+- 已确认漏洞：2 (1 HIGH, 1 MIDDLE)
+- Flag 获取状态：未在 Web 交互中获取

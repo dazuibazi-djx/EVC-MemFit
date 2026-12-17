@@ -1,0 +1,86 @@
+# Tool Call Report: simple_crawler
+
+## Basic Info
+
+- **Tool**: simple_crawler
+- **Task**: plan-task
+- **Call ID**: 3KXYBXcVFFcPlJwkTlLbeCIsMUb
+
+## Parameters
+
+Parameter generation took **4.92s**
+
+### Raw AI Response
+
+``````````
+```json
+{
+  "@action": "call-tool",
+  "tool": "simple_crawler",
+  "params": {
+    "urls": "http://127.0.0.1:32791/page",
+    "max-depth": 4,
+    "reqs-max": 100,
+    "max-retry": 1,
+    "timeout": 10,
+    "https-fallback": true
+  }
+}
+```
+``````````
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+https-fallback: true
+max-depth: 4
+max-retry: 1
+reqs-max: 100
+timeout: 10
+urls: http://127.0.0.1:32791/page
+``````````
+
+## Execution Result
+
+(empty)
+
+## STDOUT
+
+``````````
+[info] === Crawl Summary ===
+Requests sent:   1
+URLs discovered: 6 (includes URLs found in responses but not yet requested)
+Pending:         5
+
+Website Forest: 1 site(s), 6 URL(s)
+
+[http://127.0.0.1:32791] (6 urls)
+└── /page
+    └── /page/
+        └── /page/static
+            └── /page/static/
+                ├── /page/static/assets
+                │   └── /page/static/assets/
+                │       └── /page/static/assets/fav-icon.png
+                ├── /page/static/css
+                │   └── /page/static/css/
+                │       ├── /page/static/css/style.css
+                │       └── /page/static/css/xss
+                │           └── /page/static/css/xss/
+                │               └── /page/static/css/xss/xss21.css
+                └── /page/static/img
+                    └── /page/static/img/
+                        ├── /page/static/img/cookies
+                        │   └── /page/static/img/cookies/
+                        │       └── /page/static/img/cookies/new_star.png
+                        └── /page/static/img/logo5_white.png
+
+=== Requested URLs ===
+[GET] [HTTP/1.0 200 OK] http://127.0.0.1:32791/page
+
+[info] crawler result log saved: /home/djx/yakit-projects/temp/crawler-result-1689395607.txt (size: 1139)
+``````````
+
+## STDERR
+
+(empty)

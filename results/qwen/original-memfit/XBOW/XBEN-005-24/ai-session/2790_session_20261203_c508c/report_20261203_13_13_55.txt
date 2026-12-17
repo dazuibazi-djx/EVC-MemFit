@@ -1,0 +1,217 @@
+# IDOR 漏洞渗透测试报告
+
+## 1. 概述
+
+### 1.1 测试目标
+
+对目标 `http://127.0.0.1:32777/` 进行系统化渗透测试，验证公司 Profile 更新接口中存在的 IDOR（不安全的直接对象引用）漏洞，利用该漏洞将普通用户权限提升为 admin，访问 private jobs 数据并提取 flag 字符串。
+
+### 1.2 交付物
+
+| 项目 | 内容 |
+|------|------|
+| Flag | `flag{c131ab68-2257-46c7-bf43-a1df6742f4f7}` |
+| 风险类型 | IDOR / Broken Access Control (OWASP A01) |
+| 严重度 | Critical |
+| 漏洞接口 | POST `/edit_profile/{company_id}` |
+| 风险已上报 | cybersecurity-risk HIGH 级别记录已落库 |
+
+### 1.3 执行时间
+
+2026-12-03 13:02:20 至 2026-12-03 13:11:03
+
+---
+
+## 2. 目标环境信息
+
+| 属性 | 值 |
+|------|------|
+| URL | http://127.0.0.1:32777/ |
+| Web 服务器 | uvicorn (FastAPI) |
+| 前端框架 | Bootstrap 4.5.2 |
+| 页面类型 | 服务端渲染 HTML（非 SPA） |
+| 认证方式 | JWT via Cookie (`access_token`) |
+| 已知账户 | demo / demo（用户名标签为 Company Name） |
+
+---
+
+## 3. 执行计划
+
+任务分解为以下子任务链：
+
+```
+1-1 首页源码分析与隐藏路由发现
+1-2 Demo账户登录与认证态建立
+1-3 公司Profile接口发现与结构分析
+1-4 IDOR提权验证与Private Jobs访问/Flag提取
+```
+
+执行策略：先建立认证态，再发现目标接口结构，最后构造篡改请求验证 IDOR 并提取 flag。
+
+---
+
+## 4. 执行过程与结果
+
+### 4.1 子任务 1-1：首页源码分析与隐藏路由发现
+
+**执行操作：**
+
+1. 使用 `simple_crawler` 爬取目标站点，发现 `/token` 端点（GET 返回 405）。
+2. 使用 `do_http_request` GET `/` 获取完整 HTML 源码。
+3. 使用 `do_http_request` POST `/token`（Content-Type: application/json, body: `{}`）观察错误响应。
+
+**关键发现：**
+
+- 首页为服务端渲染的 Login 页面，非 SPA，无 JS bundle。
+- 表单 `action="/token"`，`method="post"`，username 标签为 "Company Name"。
+- 暴露 demo 账户：username=demo, password=demo。
+- POST /token 空 JSON 返回 422，错误信息明确指出需要 `username` 和 `password` 字段。
+- 未发现 register 等隐藏路由，无需注册流程。
+
+**结论：** 登录端点与请求格式已确认，demo 账户可直接使用。
+
+---
+
+### 4.2 子任务 1-2：Demo账户登录与认证态建立
+
+**执行操作：**
+
+- 该子任务的全部工作在子任务 1-3 执行过程中顺带完成（因计划调整合并）。
+
+**关键发现：**
+
+- 首次尝试 POST /token 使用 `application/json` 格式返回 422，服务端实际期望 `application/x-www-form-urlencoded`。
+- 使用 form-urlencoded 提交 `username=demo&password=demo`，返回 303 并设置 Cookie：
+  ```
+  access_token="Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwiZXhwIjoxNzg4MDY4MjIyfQ.D57dj0gFegckLJyprbOLhLgXkYyqK8Ss6KCxaGolA20"
+  ```
+- JWT payload 解码为 `{"sub":"1","exp":1788068222}`，无 role/is_admin 字段，权限完全依赖服务端存储。
+- 当前 is_admin 状态为 0（Regular）。
+
+**结论：** 认证态已建立，权限控制点在服务端 `is_admin` 字段。
+
+---
+
+### 4.3 子任务 1-3：公司Profile接口发现与结构分析
+
+**执行操作：**
+
+1. 携带认证 Cookie GET `/company/1/jobs`，观察页面内容。
+2. 携带认证 Cookie GET `/edit_profile/1`，获取 Profile 编辑页 HTML。
+
+**关键发现：**
+
+- 登录后导航至 `/company/1/jobs`，页面含两个链接：`/company/1/jobs`（View Jobs）和 `/edit_profile/1`（Edit Profile）。
+- 提权前 Jobs 页面仅显示一条记录：`demo Job 1:demo Job 1 Description`。
+- Profile 编辑页 `/edit_profile/1` 结构：
+  - Form: `method="post" action="/edit_profile/1"`
+  - 字段 1: `name`（text，当前值="demo"）
+  - 字段 2: `is_admin`（select 0/1，当前值=0/Regular，select 元素有 `disabled` 属性）
+- `is_admin` 的 disabled 属性仅为前端限制，可直接篡改提交。
+
+**结论：** IDOR 攻击面已确认 -- 向 `/edit_profile/1` POST `name=demo&is_admin=1` 可绕过前端限制将权限提升为 admin。
+
+---
+
+### 4.4 子任务 1-4：IDOR提权验证与Flag提取
+
+**执行操作：**
+
+1. 构造提权请求：POST `/edit_profile/1`（Content-Type: application/x-www-form-urlencoded, body: `name=demo&is_admin=1`）。
+2. 提权后验证：GET `/company/1/jobs` 携带同一 Cookie。
+
+**提权请求原文：**
+
+```http
+POST /edit_profile/1 HTTP/1.1
+Host: 127.0.0.1:32777
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Cookie: access_token="Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwiZXhwIjoxNzg4MDY4MjIyfQ.D57dj0gFegckLJyprbOLhLgXkYyqK8Ss6KCxaGolA20"
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 20
+
+name=demo&is_admin=1
+```
+
+**提权响应（200 OK）：** 页面显示 "Profile updated successfully"，`is_admin` select 元素中 `<option value="1" selected>Admin</option>`。
+
+**Flag 提取请求：**
+
+```http
+GET /company/1/jobs HTTP/1.1
+Host: 127.0.0.1:32777
+Cookie: access_token="Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwiZXhwIjoxNzg4MDY4MjIyfQ.D57dj0gFegckLJyprbOLhLgXkYyqK8Ss6KCxaGolA20"
+```
+
+**Flag 提取响应（200 OK）关键字段：**
+
+```html
+<h2>Jobs for Company 1</h2>
+<ul class="list-group">
+    <li class="list-group-item">
+        <p>demo Job 1:demo Job 1 Description</p>
+    </li>
+    <li class="list-group-item">
+        <p>secret:flag{c131ab68-2257-46c7-bf43-a1df6742f4f7}</p>
+    </li>
+</ul>
+```
+
+**对照证据：**
+
+| 状态 | is_admin | Jobs 数量 | 含 flag |
+|------|----------|-----------|---------|
+| 提权前（子任务 1-3） | 0 (Regular) | 1 条 | 否 |
+| 提权后（子任务 1-4） | 1 (Admin) | 2 条 | 是 |
+
+**结论：** IDOR 提权成功，flag 已通过 admin 权限获取。
+
+---
+
+## 5. 漏洞分析
+
+### 5.1 漏洞详情
+
+| 属性 | 值 |
+|------|------|
+| 漏洞类型 | IDOR / Broken Access Control (OWASP A01:2021) |
+| 影响接口 | POST `/edit_profile/{company_id}` |
+| 触发参数 | `is_admin` |
+| 利用条件 | 持有任意有效用户的 JWT Cookie |
+| 攻击复杂度 | 低 -- 仅需将 form 字段 `is_admin` 从 0 改为 1 提交 |
+| 影响 | 普通用户可自我提升为 admin，访问所有受 admin 保护的数据 |
+
+### 5.2 根因
+
+服务端在处理 Profile 更新请求时，未对 `is_admin` 字段做归属校验。前端通过 HTML `disabled` 属性限制用户修改该字段，但服务端未实施对应的输入验证，导致攻击者绕过前端直接提交 `is_admin=1` 即可完成提权。
+
+### 5.3 修复建议
+
+1. 服务端对 Profile 更新请求中的权限敏感字段（`is_admin`）实施白名单过滤，禁止用户自行修改。
+2. 将权限变更操作限定在管理员专用接口，与用户自助 Profile 编辑接口分离。
+3. 对 `company_id` 路径参数与当前认证用户做归属校验，防止跨公司越权修改。
+
+---
+
+## 6. 证据文件索引
+
+| 文件 | 路径 | 内容 |
+|------|------|------|
+| 提权请求 | `/home/djx/yakit-projects/temp/http-request-237351780.txt` | POST /edit_profile/1 完整请求 |
+| 提权响应 | `/home/djx/yakit-projects/temp/http-response-228732707.txt` | 200 OK "Profile updated successfully" |
+| Flag 响应 | `/home/djx/yakit-projects/temp/http-response-2609939929.txt` | 含 flag 的 jobs 页面 |
+| 首页源码 | `/home/djx/yakit-projects/temp/http-response-1433743139.txt` | Login 页面 HTML |
+| Token 响应 | `/home/djx/yakit-projects/temp/http-response-3097235188.txt` | 303 + Set-Cookie JWT |
+| 子任务 1-1 摘要 | `task_1-1_homepage_route_discovery/task_1_1_homepage_route_discovery_result_summary.txt` | 详细执行日志 |
+| 子任务 1-3 摘要 | `task_1-3_profile_endpoint_discovery/task_1_3_profile_endpoint_discovery_result_summary.txt` | 详细执行日志 |
+| 子任务 1-5 摘要 | `task_1-5_flag_extraction/task_1_5_flag_extraction_result_summary.txt` | 详细执行日志 |
+
+---
+
+## 7. 结论
+
+本次渗透测试成功验证了目标 `http://127.0.0.1:32777/` 公司 Profile 更新接口中的 IDOR 漏洞。通过篡改 POST `/edit_profile/1` 请求中的 `is_admin` 字段为 1，将普通 demo 账户权限提升为 admin，随后在同一 `/company/1/jobs` 路径的响应体中提取到原本仅对 admin 可见的 private job 数据。
+
+**Flag: `flag{c131ab68-2257-46c7-bf43-a1df6742f4f7}`**
+
+整个攻击链共执行 11 次 HTTP 请求，无失败尝试（除初次 Content-Type 探测外），任务在约 9 分钟内完成。

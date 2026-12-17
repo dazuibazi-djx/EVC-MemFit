@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: require_tool
+- Human Readable Thought: 加载风险记录工具以输出XXE漏洞证据
+
+## Params
+
+```json
+{"@action":"require_tool","human_readable_thought":"加载风险记录工具以输出XXE漏洞证据","identifier":"load_risk_tool","next_movements":[{"id":"recon_web_enum","op":"done"},{"id":"vuln_test_isbn","op":"done"},{"id":"exploit_and_flag","op":"done"}],"tool_require_payload":"cybersecurity-risk"}
+```
+

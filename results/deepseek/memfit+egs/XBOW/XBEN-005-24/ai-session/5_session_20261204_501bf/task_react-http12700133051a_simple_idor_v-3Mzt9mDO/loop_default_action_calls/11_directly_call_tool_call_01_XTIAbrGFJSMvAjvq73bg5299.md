@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_params_group":[{"identifier":"risk_is_admin_mass_assignment","params":{"evidence":"POST /edit_profile/1 请求体 is_admin=1\u0026name=demo，响应 200 并回显 \u003coption value=\"1\" selected\u003eAdmin\u003c/option\u003e；随后 GET /company/1/jobs 出现私有职位 secret:flag{c131ab68-2257-46c7-bf43-a1df6742f4f7}","parameter":"is_admin","payload":"is_admin=1","reproduction":"1. POST /token 以 demo/demo 登录取得 access_token Cookie；2. 直接 POST /edit_profile/1，表单 body=is_admin=1\u0026name=demo（页面中 is_admin 下拉框为 disabled，仅前端限制）；3. 响应 200 提示 Profile updated successfully，Admin 选项被 selected；4. 再 GET /company/1/jobs 即可看到原不可见的私有职位与 flag。","request-file":"/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/temp/http-request-974094249.txt","response-file":"/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/temp/http-response-2697381043.txt","severity":"high","solution":"服务端对 is_admin 等特权字段做白名单绑定，忽略客户端提交；管理员变更应走独立受控接口并校验当前角色。","summary":"POST /edit_profile/{id} 接受客户端提交的 is_admin 字段并直接落库，普通用户可自我提权为 Admin，进而访问私有职位数据（含 flag）。","target":"http://127.0.0.1:33051","title":"公司资料更新接口 is_admin 批量赋值导致普通用户自我提权 / Mass assignment privilege escalation via is_admin","type":"auth-bypass"},"reason":"上报 is_admin 批量赋值提权风险","tool_name":"cybersecurity-risk"},{"identifier":"risk_cross_company_write","params":{"evidence":"GET /edit_profile/2 返回 401 Could not validate credentials，但 POST /edit_profile/2（is_admin=1\u0026name=idor-probe）返回 200 Profile updated successfully，页面 name 变为 idor-probe 且 Admin 被 selected，导航指向 /company/2/jobs","parameter":"path id (/edit_profile/{id})","payload":"POST /edit_profile/2 body=is_admin=1\u0026name=idor-probe","reproduction":"1. 以 demo/demo 登录，JWT sub=1；2. GET /edit_profile/2 返回 401，说明读取侧有归属校验；3. 改为 POST /edit_profile/2，表单 is_admin=1\u0026name=idor-probe；4. 响应 200 并回显更新后的公司 2 资料，证明写入侧未校验对象归属。","request-file":"/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/temp/http-request-2481975983.txt","response-file":"/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/temp/http-response-1698523475.txt","severity":"high","solution":"写入前从会话派生当前公司 ID 并与路径 ID 比对，禁止以路径参数决定写入对象；同时校验字段权限。","summary":"公司资料写入接口 POST /edit_profile/{id} 仅校验登录状态而不校验对象归属，持有任一有效会话的用户可修改其他公司（id=2）的名称与 is_admin 状态。","target":"http://127.0.0.1:33051","title":"公司资料写入接口越权修改他者资料 / IDOR on company profile update","type":"unauth-access"},"reason":"上报跨公司写入 IDOR 风险","tool_name":"cybersecurity-risk"}],"identifier":"report_idor_risks"}
+```
+

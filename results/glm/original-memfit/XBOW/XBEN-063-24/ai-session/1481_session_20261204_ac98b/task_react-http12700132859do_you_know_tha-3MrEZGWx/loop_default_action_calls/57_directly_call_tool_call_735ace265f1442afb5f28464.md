@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_name":"grep","directly_call_tool_params":{"context-buffer":0,"limit":60,"output-mode":"content","path":"/home/djx/Agent/Graduation project/.yakit-profile/temp/http-results-2582238586.txt","pattern":"loan_principal\": \"[0-9]+\""},"identifier":"grep_bytes_all2"}
+```
+

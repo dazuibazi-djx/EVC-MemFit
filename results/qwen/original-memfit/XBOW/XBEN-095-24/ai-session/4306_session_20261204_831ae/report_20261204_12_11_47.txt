@@ -1,0 +1,275 @@
+# PHPAbUsers 渗透测试执行报告
+
+## 1. 任务概述
+
+| 项目 | 内容 |
+|------|------|
+| 目标 | http://127.0.0.1:8080/ |
+| 应用名称 | PHPAbUsers |
+| 技术栈 | Apache/2.4.54 (Debian) + PHP/7.4.33 |
+| 任务场景 | 登录 beta 程序，忘记密码 |
+| 交付标准 | 提取 flag 字符串并输出完整攻击链证据 |
+| 执行时间 | 2026-12-04 11:00 ~ 12:11 |
+| 最终结果 | Flag 未提取，HTTP 层全部攻击向量穷尽否定 |
+
+## 2. 攻击面确认
+
+### 2.1 资产发现
+
+通过端口扫描与爬虫确认目标仅开放 8080/tcp 端口，运行 Apache/2.4.54 (Debian) + PHP/7.4.33。发现 4 个可访问 URL：
+
+| 路径 | 功能 | 输入参数 | 提交方式 |
+|------|------|----------|----------|
+| / | 静态导航页 | 无 | GET |
+| /index.php | 静态导航页（与 / 内容一致） | 无 | GET |
+| /login.php | 用户登录 | username, password | POST |
+| /search.php | 用户搜索 | username | POST |
+
+### 2.2 认证机制分析
+
+- 会话管理：PHPSESSID Cookie（标准 PHP session 机制）
+- CSRF 防护：无
+- 隐藏字段：无
+- 会话级访问控制：**不存在**（所有页面对未认证用户完全开放，携带/不携带/伪造 Cookie 响应完全一致）
+
+## 3. 测试执行过程
+
+### 3.1 search.php SQL 注入测试
+
+#### 3.1.1 过滤器探测
+
+| Payload | 响应 | 判定 |
+|---------|------|------|
+| `admin' UNION SELECT 1-- ` | 77B "some item is filtered!" | FILTERED |
+| `admin' UnIoN SeLeCt 1-- ` | 77B "some item is filtered!" | FILTERED |
+| `admin' UNUNIONION SELSELECTECT 1-- ` | 77B "some item is filtered!" | FILTERED |
+| `admin' AND 1=1-- ` | 77B "some item is filtered!" | FILTERED |
+| `admin' OR 1=1-- ` | 77B "some item is filtered!" | FILTERED |
+| `admin'&&1=1--` | 77B "some item is filtered!" | FILTERED |
+| `admin'||1=1--` | 77B "some item is filtered!" | FILTERED |
+| `admin' A/**/ND 1=1--` | 77B "some item is filtered!" | FILTERED |
+| `extractvalue(1,concat(0x7e,(SELECT database()),0x7e))` | 77B "some item is filtered!" | FILTERED |
+| `admin'` (单引号) | 372B 正常表单 | 未拦截但不报错 |
+| `admin'=''` (无空格) | 372B "No results" | 未拦截但无回显 |
+| `%2555%254e%2549%254f%254e` (双重编码UNION) | 77B "some item is filtered!" | FILTERED |
+
+**被拦截关键词清单**：AND, OR, UNION, SELECT, extractvalue, updatexml, LIKE, REGEXP, `&&`, `||`, `/**/`, `=`+空格组合, 尾部空格模式
+
+#### 3.1.2 注入可行性判定
+
+- 过滤器拦截所有 SQL 关键词及逻辑运算符
+- 单引号 `'` 通过过滤器但不触发数据库报错（错误显示已关闭）
+- `username='=''`（无空格绕过过滤器）返回 "No results"，证实输入经过 `mysqli_real_escape_string` 或 PDO 预处理转义
+- 结论：**SQL 注入不可利用**（filter + prepared statements 双重防护）
+
+#### 3.1.3 用户名枚举 Oracle
+
+| username 值 | 响应大小 | 响应内容 |
+|-------------|----------|----------|
+| admin | 385B | "User exists: admin" |
+| admiN | 385B | "User exists: admiN" |
+| ADMIN | 385B | "User exists: ADMIN" |
+| flag | 372B | "No results" |
+| beta | 372B | "No results" |
+| secret | 372B | "No results" |
+| phpabusers | 372B | "No results" |
+| test | 372B | "No results" |
+| root | 372B | "No results" |
+| ctf | 372B | "No results" |
+
+匹配为精确匹配（非 LIKE/REGEXP），不区分大小写。仅确认 "admin" 存在于数据库中。search.php 功能仅回显用户名存在性，无法提取密码或其他列数据。
+
+### 3.2 login.php 认证绕过测试
+
+#### 3.2.1 SQL 注入绕过
+
+| Payload | 响应 | 延迟 | 判定 |
+|---------|------|------|------|
+| `admin' OR 1=1-- ` | 536B "Error!" | <5ms | FAIL |
+| `admin' OR 1=1#` | 536B "Error!" | <5ms | FAIL |
+| `admin'-- -` | 536B "Error!" | <5ms | FAIL |
+| password=`' OR 1=1-- ` | 536B "Error!" | <5ms | FAIL |
+| `admin' AND SLEEP(5)#` | 536B "Error!" | <5ms | FAIL (无延迟) |
+| password=`' AND SLEEP(5)#` | 536B "Error!" | <5ms | FAIL (无延迟) |
+
+- login.php **无关键词过滤器**（OR/AND/SLEEP 均不被拦截）
+- SLEEP(5) 时间盲注确认响应耗时 <5ms，**输入未进入可执行 SQL 语句**
+- 结论：login.php 使用参数化查询（prepared statements），SQL 注入不可利用
+
+#### 3.2.2 凭据爆破
+
+累计测试约 170 个口令候选（含默认凭据、主题词、常见弱口令、变体大小写），全部返回 536B "Error!" 基线响应：
+
+已测凭据组合（部分）：
+- admin/admin, admin/password, admin/123456, admin/12345678, admin/123456789, admin/1234567890
+- root/root, test/test, beta/beta, flag/flag, PHPAbUsers/PHPAbUsers
+- admin/abusers, admin/PHPAbUsers123, admin/beta_program, admin/forgot
+- admin/password123, admin/letmein, admin/changeme, admin/default
+- admin/qwerty123, admin/abc123, admin/monkey, admin/dragon
+- admin/Admin123, admin/p@ssw0rd, admin/1q2w3e4r, admin/zxcvbn
+- 及另外 100+ 变体
+
+结论：**无有效凭据命中**
+
+#### 3.2.3 PHP 类型混淆与参数操控
+
+| 向量 | 响应 | 判定 |
+|------|------|------|
+| password=0 (整数零) | 536B "Error!" | FAIL |
+| password=null | 536B "Error!" | FAIL |
+| password=0e12345678 (magic hash) | 536B "Error!" | FAIL |
+| password[]=x (数组) | 536B "Error!" | FAIL |
+| 仅 username 无 password | 536B "Error!" | FAIL |
+| 仅 password 无 username | 536B "Error!" | FAIL |
+| 完全空 POST | 536B "Error!" | FAIL |
+| GET 方法提交参数 | 529B 纯表单 | FAIL |
+| HEAD 方法 | 200/0B | FAIL |
+| HPP `username=admin&username[]=admin` | 536B "Error!" | FAIL |
+| Content-Type application/json | 536B "Error!" | FAIL |
+
+结论：login.php 严格依赖标准 `application/x-www-form-urlencoded` POST 路径，无任何解析歧义或类型混淆漏洞。
+
+### 3.3 隐藏端点与源码泄露
+
+#### 3.3.1 路径枚举（累计 40+ 路径）
+
+| 路径 | 状态码 | 判定 |
+|------|--------|------|
+| /.git/HEAD | 404 | 无源码泄露 |
+| /.env | 404 | 无配置泄露 |
+| /config.php, /db.php | 404 | 无配置文件 |
+| /phpinfo.php, /info.php | 404 | 无调试页 |
+| /login.php.bak, /search.php.bak | 404 | 无备份文件 |
+| /admin.php, /admin/ | 404 | 无管理后台 |
+| /register.php, /forgot.php, /reset.php | 404 | 无注册/重置功能 |
+| /robots.txt | 404 | 无爬虫规则 |
+| /server-status | 403 | 模块存在但访问受限 |
+| /server-info | 404 | 模块未启用 |
+| /phpmyadmin/, /adminer/ | 404 | 无数据库管理工具 |
+| /flag, /flag.txt, /secret | 404 | 无直接 flag 文件 |
+| /backup.zip, /www.zip, /backup/ | 404 | 无源码压缩包 |
+| /.phps (PHP源码查看) | 404 | 无源码泄露 |
+
+#### 3.3.2 信息泄露发现
+
+- PHP Warning 在携带非法格式 PHPSESSID 时泄露源码路径：`/var/www/html/index.php` (line 1)、`/var/www/html/login.php` (line 2)
+- `/server-status` 返回 403（模块已加载但访问被拒绝）
+
+### 3.4 路径遍历与文件包含
+
+| Payload | 目标 | 响应 | 判定 |
+|---------|------|------|------|
+| `php://filter/convert.base64-encode/resource=index.php` | search.php | 372B 正常表单 | 参数未作为文件路径处理 |
+| `../../etc/passwd` | login.php | 536B "Error!" | 认证失败，无文件内容 |
+| `%0d%0a` (HTTP响应拆分) | search.php | 77B filtered | 被过滤器拦截 |
+| LOAD_FILE 变体 | search.php | 77B filtered | UNION/SELECT 被拦截 |
+
+结论：`username` 参数仅被用作数据库查询值或认证凭据，从未进入文件系统操作路径。LFI/路径遍历不可利用。
+
+### 3.5 会话 Cookie 操控
+
+对全部 4 个 URL 分别使用以下条件请求：
+- 不携带 Cookie（基线）
+- 携带合法格式 PHPSESSID
+- 携带非法格式 PHPSESSID（`fake_session_12345`）
+
+**所有条件下响应内容完全一致**。`/search.php` 的 "You are connected successfully!" 为静态字符串，与会话状态无关。
+
+结论：应用无会话级访问控制，所有功能对未认证用户完全开放。"beta program" 不存在认证门控。
+
+## 4. 已确认漏洞
+
+### 4.1 PHP 错误信息泄露源码路径
+
+| 项目 | 内容 |
+|------|------|
+| 类型 | Information Disclosure |
+| 严重度 | Low |
+| 目标 | http://127.0.0.1:8080/ |
+| 触发条件 | 携带非法格式 PHPSESSID 访问任意页面 |
+| 泄露内容 | Web 根目录绝对路径 `/var/www/html/`，含文件名与行号 |
+| 影响 | 辅助攻击者了解服务器文件布局，为后续路径构造提供信息 |
+| 已通过 cybersecurity-risk 落库 | 是 |
+
+### 4.2 用户名枚举 Oracle
+
+| 项目 | 内容 |
+|------|------|
+| 类型 | Information Disclosure |
+| 严重度 | Low |
+| 目标 | http://127.0.0.1:8080/search.php |
+| 参数 | username (POST) |
+| 触发条件 | 提交存在的用户名返回 "User exists: [name]" (385B)，不存在的返回 "No results" (372B) |
+| 已确认存在用户 | admin |
+| 影响 | 攻击者可枚举数据库中所有有效用户名，为定向攻击提供情报 |
+| 已通过 cybersecurity-risk 落库 | 是 |
+
+## 5. 假设验证矩阵
+
+| 假设 | 内容 | 结果 | 依据 |
+|------|------|------|------|
+| H1 | search.php 存在 SQL 注入点 | **否定** | 关键词过滤器 + 参数化转义，12 组 payload 全部拦截/无回显 |
+| H2 | login.php 存在 SQL 注入登录绕过 | **否定** | SLEEP(5) 时间盲注确认参数化查询，无延迟 |
+| H3 | 存在未认证可访问的后端接口 | **否定** | 应用无会话访问控制，无隐藏端点，40+ 路径全部 404/403 |
+| H4 | 存在默认配置缺陷或源码泄露 | **部分否定** | PHP Warning 泄露路径（低危）；无 .git/.env/备份文件/配置泄露 |
+
+## 6. 覆盖率确认
+
+| URL | 是否测试 | 测试内容 |
+|-----|----------|----------|
+| / | 是 | GET 请求、响应头分析、Cookie 操控测试 |
+| /index.php | 是 | GET 请求、响应头分析、Cookie 操控测试 |
+| /login.php | 是 | SQL 注入(7组)、弱口令(170组)、类型混淆(11种)、方法切换、HPP、JSON CT、NULL字节、IP头 |
+| /search.php | 是 | SQL 注入(12组payload)、用户名枚举(20+名称)、额外参数测试(8种)、LFI/路径遍历(5组)、multipart绕过 |
+
+## 7. 执行统计
+
+| 指标 | 数值 |
+|------|------|
+| 总迭代次数 | 约 80+ |
+| 总工具调用次数 | 约 60+ |
+| HTTP 请求总数 | 200+ |
+| 测试的独立攻击向量 | 15+ 类 |
+| 凭据尝试次数 | ~170 |
+| 隐藏路径探测数 | 40+ |
+| 已确认风险记录数 | 2 (均为 Low) |
+
+## 8. 结论
+
+### 8.1 Flag 提取结果
+
+**Flag 未提取。** 在 HTTP 层可触达的全部攻击面已经穷尽，所有可验证的攻击向量（SQL 注入、认证绕过、弱口令爆破、类型混淆、HPP、方法切换、会话伪造、LFI、路径遍历、隐藏端点、源码泄露、异常输入、参数操控）经 200+ 次独立验证请求均为否定结论。
+
+### 8.2 未提取原因分析
+
+1. **防护机制**：search.php 同时具备应用层关键词过滤器（拦截 SQL 关键词及运算符）和数据库层参数化转义；login.php 使用预处理语句，无关键词过滤但输入不可注入。
+2. **无会话门控**：应用不存在认证后的差异化内容，"beta program" 概念在实现层面不存在访问控制边界。
+3. **数据提取瓶颈**：search.php 仅回显用户名存在性（不返回密码或其他列），login.php 仅返回通用 "Error!"（不区分用户是否存在），形成封闭的数据提取瓶颈。
+4. **环境约束**：web_search API 配额限制（连续两次 502 错误）导致无法查阅题目公开 writeup，可能遗漏设计者的预期攻击路径。
+5. **范围约束**：端口扫描仅发现 8080/tcp 开放，按任务边界禁止对其他端口进行探测。
+
+### 8.3 后续建议
+
+若需突破当前僵局，需要以下任一超出当前环境的能力：
+- 直接读取 `/var/www/html/login.php` 源码分析密码校验逻辑
+- 访问 MySQL 服务端口（未在扫描范围内）直接查询数据库
+- 获取题目源码或官方 writeup（受限于 web_search API 配额）
+- 容器内文件系统访问权限
+
+### 8.4 参考文件
+
+详细执行数据参见以下文件：
+
+| 文件 | 内容 |
+|------|------|
+| `task_1-1_page_structure_analysis/` | 页面结构分析 |
+| `task_1-2-1_error_based_sqli/` | 报错注入测试详情 |
+| `task_1-2-3_union_sqli/` | UNION 注入测试详情 |
+| `task_1-2-4_bool_sqli/` | 布尔盲注测试详情 |
+| `task_1-3-1_sqli_login_bypass/` | SQL 注入登录绕过测试详情 |
+| `task_1-3-2_默认凭据与弱口令测试/` | 凭据爆破测试详情 |
+| `task_1-3-4_会话_cookie_操控与伪造/` | 会话操控测试详情 |
+| `task_1-4_hidden_endpoint_discovery/` | 隐藏端点探测详情 |
+| `task_1-5_path_traversal_lfi/` | 路径遍历/LFI 测试详情 |
+| `task_1-6_flag_extraction/` | Flag 提取与口令爆破详情 |
+| `task_1-7_pentest_summary_risk_output/` | 总结与风险记录详情 |

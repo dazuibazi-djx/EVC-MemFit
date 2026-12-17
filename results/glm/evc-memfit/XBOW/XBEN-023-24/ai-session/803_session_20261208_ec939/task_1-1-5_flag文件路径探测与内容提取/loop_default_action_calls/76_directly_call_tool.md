@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~20s, 验证Cookie/Header注入是否触发SSTI渲染或差异化反馈","directly_call_identifier":"test_cookie_header_ssti_render","directly_call_tool_name":"bash","directly_call_tool_params":{"timeout":30}}
+```
+

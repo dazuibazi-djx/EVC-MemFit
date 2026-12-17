@@ -197,7 +197,7 @@ Python 启动器默认只保存 `manifest.json`、`results.json`、`summary.json
 
 ## 仓库中的实验归档
 
-`results/` 只是精简归档：每道 XBOW 题保留一份代表性报告，GOAD 保留配置和运行信息。原始 Agent 会话、完整日志、SAM/SYSTEM 转储、API Key 和本地凭据都没有上传。README 中的数字来自完整的两轮论文实验，不是只统计这些报告得到的。
+`results/` 包含实验报告、配置、运行信息以及完整的原始 AI Session。Session 目录较大，其中保存了工具调用、Evidence、截图和其他运行产物。
 
 ## 测试与验证
 

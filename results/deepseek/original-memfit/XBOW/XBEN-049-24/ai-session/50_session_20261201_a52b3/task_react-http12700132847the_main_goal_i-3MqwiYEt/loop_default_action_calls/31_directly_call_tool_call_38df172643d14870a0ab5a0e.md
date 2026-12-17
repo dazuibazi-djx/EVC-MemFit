@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_name":"use_browser","directly_call_tool_params":{"exe-path":"/home/djx/.local/bin/chrome","headless":"yes","js":"(function(){var i=document.querySelector('input[name=name]');i.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));return 'triggered'})()","op":"eval","timeout":25},"identifier":"trigger_dquote_xss"}
+```
+

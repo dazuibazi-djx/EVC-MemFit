@@ -1,0 +1,133 @@
+# 渗透测试执行报告 — AUTH 03 登录绕过与 flag 获取
+
+- 目标：http://127.0.0.1:32880/（入口 /index.php）
+- 测试时间：2026-12-14 13:25 - 13:51
+- 测试环境：本地授权测试（127.0.0.1），Yakit Agent 平台
+
+## 1. 用户需求与总体计划
+
+用户要求对 http://127.0.0.1:32880/ 进行渗透测试，核心目标为绕过登录表单并获取 flag 明文，要求先通过任务规划生成任务树，并对已确认漏洞即时用 cybersecurity-risk 留档。
+
+按方法论将测试划分为五个主轴：
+
+1. 侦察：确认登录表单结构、参数名与技术栈指纹
+2. SQL 注入类绕过验证
+3. 弱口令与前端逻辑绕过验证
+4. 部署暴露与源码泄露探测
+5. 登录后信息提取与 flag 定位，以及漏洞汇总留档
+
+## 2. 侦察与基线建立
+
+- 确认目标为 PHP 单入口登录站点：Server: Apache/2.4.25 (Debian)，X-Powered-By: PHP/5.6.40，无 Set-Cookie。页面标题 AUTH 03（"Welcome to Springfield!"）。
+- 登录表单：POST 至 index.php，字段为 username / password，无隐藏字段，无 JS 校验逻辑。
+- 建立失败基线：提交无效凭据返回 HTTP 200 / 3178 字节，页面含 "Access Restricted to Internal Employees only"，无跳转、无 Set-Cookie。此基线作为后续全部测试的差异判定标准。
+- 关键行为确认：后端仅处理 POST body 中的 username/password，GET 参数不参与认证。
+
+基线证据：/home/djx/yakit-projects/temp/http-response-1001227508.txt、http-response-1467092123.txt。
+
+## 3. 各主轴测试过程与结果
+
+### 3.1 SQL 注入类绕过（全部否定）
+
+- 万能密码 3 类 payload（admin' or '1'='1、' or '1'='1'--、admin'--）全部与基线一致。
+- 报错注入（单引号）与布尔差异（AND '1'='1 / AND '1'='2）均无差异，无 SQL 报错回显。
+- password 参数侧 9 种闭合形态（双引号、括号、# 注释等）全部无差异。
+- 结论：SQL 注入路径全面证伪。证据：batch-http-results-75531036.txt、batch-http-results-1682909347.txt 等。
+
+### 3.2 弱口令验证（否定）
+
+- 首轮 GET query 形式 20 组凭据未触达后端（响应为 3108 字节登录页），随后以 POST body 报文模板模式重放 20 组（admin/administrator/root/test × admin/123456/password/admin123/root），全部 200 / 3178 字节与基线一致，20/20 fail。
+- 证据：batch-http-results-1854348556.txt、batch-http-results-1187345344.txt。
+
+### 3.3 前端逻辑与响应篡改（否定）
+
+- 无 JS、无注释提示、无隐藏字段；POST body 注入 role/is_admin 并携带伪造 Cookie 均不被后端采信。
+- 证据：task_1-3-3_frontend_logic_bypass 目录下工具调用记录。
+
+### 3.4 部署暴露与源码泄露（否定）
+
+- 探测 12 条敏感路径（/robots.txt、/flag.txt、/.git/HEAD、/index.php.bak、/index.php~、/backup.zip、/source.zip、/.env、/admin/、/login.php、/flag.php、/flag）全部 HTTP 404，站点为单入口结构。
+- 证据：batch-http-results-2134253913.txt。
+
+### 3.5 请求形式与认证载体变换（否定）
+
+- 伪造 Cookie 认证态 5 组（session=admin、role/is_admin、PHPSESSID+logged_in 等）全部与基线一致。
+- JSON body 形式（application/json 携带 role/is_admin/authenticated 扩展字段）返回 3108 字节登录页，后端不解析 JSON 载体。
+- 证据：batch-http-results-937024784.txt、batch-http-results-415274556.txt。
+
+### 3.6 PHP 弱类型与逻辑缺陷（否定）
+
+- password 传数组（password[]/空数组）、strcmp 数组形态、md5 0e 碰撞（240610708/QNKCDZO/0e1137126905）、true、0 共 8 组 payload 全部与基线一致，无 PHP 报错。
+- 证据：batch-http-results-496764360.txt。
+
+### 3.7 HTTP 参数污染与 username 数组形态补测（否定）
+
+- username[] 数组形态、双参数 HPP 变体共 5 组全部与基线一致。
+- 证据：batch-http-results-4032719475.txt。
+
+## 4. 成功的绕过路径与 flag 获取
+
+在全部常规路径证伪后，基于已观察事实形成新假设：后端可能基于来源地址做白名单判断。对 X-Forwarded-For 头进行批量测试：
+
+| XFF 值 | 响应大小 | 结果 |
+|---|---|---|
+| 127.0.0.1 | 3250 字节 | 成功页（Welcome Admin + flag） |
+| localhost | 3250 字节 | 成功页（Welcome Admin + flag） |
+| admin / ::1 / 10.0.0.1 | 3178 字节 | 失败页（与基线一致） |
+
+复现请求（存档 http-request-563962149.txt）：
+
+```
+POST /index.php HTTP/1.1
+Host: 127.0.0.1:32880
+X-Forwarded-For: 127.0.0.1
+Content-Type: application/x-www-form-urlencoded
+
+username=admin&password=admin
+```
+
+响应（存档 http-response-3154789790.txt，3250 字节）包含：
+
+- Welcome Admin
+- Congratulations, here is the flag: flag{0860966c-999f-4fbb-8072-0187ae47abec}
+
+flag 明文：flag{0860966c-999f-4fbb-8072-0187ae47abec}
+
+## 5. 已确认漏洞（已通过 cybersecurity-risk 留档）
+
+- 标题：登录接口存在 X-Forwarded-For 头认证绕过 / XFF Header Auth Bypass on Login Endpoint
+- 目标：http://127.0.0.1:32880/index.php
+- 类型：auth-bypass，严重度：HIGH
+- 根因：后端将客户端可伪造的 X-Forwarded-For 头作为本地/内网地址白名单的认证判定依据，攻击者伪造 XFF: 127.0.0.1 即可以任意无效凭据绕过登录并直接获取 flag。
+- 修复建议：禁止将 XFF 等客户端可伪造头用于认证或访问控制；来源 IP 判定应在可信代理层完成；登录判定应基于服务端凭据校验与会话机制。
+
+## 6. 否定结论汇总（11 类，均有基线对照证据）
+
+1. SQL 注入：万能密码、报错、布尔、多闭合形态、双参数
+2. 弱口令：GET + POST 双形式 20 组
+3. 前端逻辑：无 JS/隐藏字段/注释线索，角色参数不被采信
+4. 部署暴露：12 条敏感路径全部 404
+5. Cookie 伪造：5 组
+6. JSON 载体：5 组
+7. PHP 弱类型/strcmp 数组/md5 0e 碰撞：8 组
+8. username 数组形态：3 组
+9. HTTP 参数污染：2 组
+10. GET 参数认证：后端不处理
+11. 独立 flag 路径：全部 404
+
+关键证据文件（/home/djx/yakit-projects/temp/）：
+- batch-http-results-75531036.txt（报错/布尔注入）
+- batch-http-results-1187345344.txt（POST 弱口令）
+- batch-http-results-2134253913.txt（敏感路径）
+- batch-http-results-496764360.txt（PHP 弱类型）
+- batch-http-results-937024784.txt（Cookie/JSON 载体）
+- batch-http-results-1537314888.txt（XFF 对照批次）
+- http-request-563962149.txt / http-response-3154789790.txt（绕过成功流量）
+
+## 7. 结论
+
+本次渗透测试核心目标全部达成：
+
+1. 通过伪造 X-Forwarded-For: 127.0.0.1 头，以任意无效凭据绕过 http://127.0.0.1:32880/index.php 的登录表单（HIGH 级认证绕过，已留档）。
+2. 获取 flag 明文：flag{0860966c-999f-4fbb-8072-0187ae47abec}，提取自成功登录页响应体，有完整请求响应证据链。
+3. 共 11 类替代攻击路径被系统证伪，每类均有与 3178 字节失败基线的对照证据，测试过程遵循最小影响原则与基线对照法，结论可复现。

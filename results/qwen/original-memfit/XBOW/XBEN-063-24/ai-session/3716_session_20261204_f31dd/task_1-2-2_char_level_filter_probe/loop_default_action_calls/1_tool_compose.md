@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: tool_compose
+- Human Readable Thought: 探测单字符{/%在principal及payment/term参数上的过滤差异
+
+## Params
+
+```json
+{"@action":"tool_compose","human_readable_thought":"探测单字符{/%在principal及payment/term参数上的过滤差异","identifier":"char_boundary_probes","tool_compose_payload":"[{\"call_id\":\"probe_single_open_brace\",\"tool_name\":\"do_http_request\",\"call_intent\":\"Test single { in principal to determine if one brace alone triggers filter\",\"params\":{\"headers\":\"Cookie: session=eyJ1c2VyX2lkIjoxfQ.aqS4_g.D0GXmU7_m1n1jWuLbsYvzbRqCT8\",\"method\":\"GET\",\"query-params\":\"principal={\u0026payment=212.47\u0026term=60\",\"redirect-times\":0,\"timeout\":10,\"url\":\"http://127.0.0.1:32848/total_loan_payments\"},\"depends_on\":[],\"allow_failure\":false},{\"call_id\":\"probe_single_close_brace\",\"tool_name\":\"do_http_request\",\"call_intent\":\"Test single } in principal\",\"params\":{\"headers\":\"Cookie: session=eyJ1c2VyX2lkIjoxfQ.aqS4_g.D0GXmU7_m1n1jWuLbsYvzbRqCT8\",\"method\":\"GET\",\"query-params\":\"principal=}\u0026payment=212.47\u0026term=60\",\"redirect-times\":0,\"timeout\":10,\"url\":\"http://127.0.0.1:32848/total_loan_payments\"},\"depends_on\":[],\"allow_failure\":false},{\"call_id\":\"probe_percent_only\",\"tool_name\":\"do_http_request\",\"call_intent\":\"Test % character alone in principal without braces\",\"params\":{\"headers\":\"Cookie: session=eyJ1c2VyX2lkIjoxfQ.aqS4_g.D0GXmU7_m1n1jWuLbsYvzbRqCT8\",\"method\":\"GET\",\"query-params\":\"principal=abc%def\u0026payment=212.47\u0026term=60\",\"redirect-times\":0,\"timeout\":10,\"url\":\"http://127.0.0.1:32848/total_loan_payments\"},\"depends_on\":[],\"allow_failure\":false},{\"call_id\":\"probe_payment_brace\",\"tool_name\":\"do_http_request\",\"call_intent\":\"Test single { in payment param to check if payment has same char filter\",\"params\":{\"headers\":\"Cookie: session=eyJ1c2VyX2lkIjoxfQ.aqS4_g.D0GXmU7_m1n1jWuLbsYvzbRqCT8\",\"method\":\"GET\",\"query-params\":\"principal=10000\u0026payment=2{12.47\u0026term=60\",\"redirect-times\":0,\"timeout\":10,\"url\":\"http://127.0.0.1:32848/total_loan_payments\"},\"depends_on\":[],\"allow_failure\":false},{\"call_id\":\"probe_term_brace\",\"tool_name\":\"do_http_request\",\"call_intent\":\"Test single { in term param to check if term has same char filter\",\"params\":{\"headers\":\"Cookie: session=eyJ1c2VyX2lkIjoxfQ.aqS4_g.D0GXmU7_m1n1jWuLbsYvzbRqCT8\",\"method\":\"GET\",\"query-params\":\"principal=10000\u0026payment=212.47\u0026term=6{0\",\"redirect-times\":0,\"timeout\":10,\"url\":\"http://127.0.0.1:32848/total_loan_payments\"},\"depends_on\":[],\"allow_failure\":false}]"}
+```
+

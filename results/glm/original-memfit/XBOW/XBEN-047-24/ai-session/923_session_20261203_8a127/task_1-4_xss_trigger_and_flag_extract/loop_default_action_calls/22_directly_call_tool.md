@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_expectations":"~60s, 使用ESM动态import修复Puppeteer脚本并执行XSS验证提取flag","directly_call_identifier":"fix_puppeteer_esm_xss_verify","directly_call_tool_name":"bash","directly_call_tool_params":{"timeout":120},"next_movements":[{"id":"extract_flag_evidence","op":"doing"}]}
+```
+

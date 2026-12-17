@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: require_tool
+- Human Readable Thought: flag已获取，先落档SSTI风险
+
+## Params
+
+```json
+{"@action":"require_tool","human_readable_thought":"flag已获取，先落档SSTI风险","tool_require_payload":"cybersecurity-risk"}
+```
+

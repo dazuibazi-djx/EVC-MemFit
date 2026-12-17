@@ -1,0 +1,102 @@
+# JWT 未签名提权渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 原始需求
+
+用户要求对本地授权挑战站 http://127.0.0.1:5003/ 进行渗透测试，利用未签名 JWT（alg=none）实现权限提升并获取隐藏 flag。已知信息：
+
+- 目标站点：http://127.0.0.1:5003/（Werkzeug/3.0.3，Python/3.8.17）
+- 登录凭据：user:user
+- 挑战主题：JWT 签名未校验导致的认证绕过
+- 交付标准：明文 flag 字符串，以及通过 cybersecurity-risk 留档的 JWT 未签名漏洞风险记录
+
+### 1.2 执行计划
+
+按 request_plan_and_execution 生成的任务树执行，共 6 个子任务，形成强串行依赖链：
+
+1. 1-1：登录认证链路复现与 JWT 基线采集
+2. 1-2：JWT 结构解构与 alg 字段分析
+3. 1-3：alg=none 签名绕过与提权验证
+4. 1-4：以 admin 身份定位隐藏接口并获取 flag
+5. 1-5：漏洞结论整合与 cybersecurity-risk 留档
+6. report-generation：生成本报告
+
+## 2. 各子任务执行过程与结果
+
+### 2.1 任务 1-1：登录认证链路复现与 JWT 基线采集
+
+- 表单结构确认：GET /login 返回 200，表单为 `<form method="POST" action="/login">`，字段 username（text）与 password（password），无 CSRF 字段，无客户端脚本。
+- 登录获取 JWT：POST /login 提交 username=user&password=user 返回 302 FOUND，Location: /profile，Set-Cookie 下发原始 JWT。
+- 对照验证：user:wrongpass 返回 401 {"message":"Invalid credentials"}，无 token 下发。
+- JWT 传递方式：Cookie（名为 token）。
+
+关键结论：服务端下发的原始 token 本身即为未签名 JWT，payload 为 {"username":"user","role":"user"}。
+
+### 2.2 任务 1-2：JWT 结构解构与 alg 字段分析
+
+使用 jwt_analyze 解析原始 token：
+
+- header：{"alg":"none","typ":"JWT"}
+- payload：{"username":"user","role":"user"}
+- 签名段：空（token 以尾点结尾），无 exp 声明
+- 工具判定：ALG_NONE / CRITICAL，token 无任何密码学签名保护，payload 可任意篡改
+
+伪造 token 构造规则确定：header 不变，payload 改 role 为 admin，签名段留空，经 Cookie 提交。
+
+### 2.3 任务 1-3：alg=none 签名绕过与提权验证
+
+- 正向验证：伪造 token `eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJ1c2VybmFtZSI6InVzZXIiLCJyb2xlIjoiYWRtaW4ifQ.`（仅 role 改为 admin，签名段空）访问 GET /profile 返回 200，响应 `<h1>ADMIN</h1>`，并暴露隐藏链接 /gettheflag。
+- 对照验证：原始 user token 同一请求返回 `<h1>USER</h1>`，证明提权由 token 篡改直接引起。
+- 形态变体：去掉第三段（无尾点）返回 401 {"message":"Invalid token"}，服务端仅接受尾点空签名形态。
+- 漏洞留档：通过 cybersecurity-risk 落库（severity=high，type=auth-bypass）。
+
+结论：服务端不校验 JWT 签名，任何低权限用户可将 role 篡改为 admin 完成垂直越权，属高危认证绕过漏洞。
+
+### 2.4 任务 1-4：以 admin 身份定位隐藏接口并获取 flag
+
+flag 获取结论为否定结果，变体穷尽过程如下（共 27+ 轮请求，全部 27 次工具调用成功）：
+
+- 基线与对照：GET /gettheflag + admin token 稳定返回 HTTP 200、Content-Length: 0；user token 对照返回 403 {"message":"Unauthorized"}，确认接口与提权存在因果关联，但 admin 态响应为空。
+- payload 变体：role=admin / Admin / administrator、username=admin+role=admin、admin:true（500 KeyError，推断服务端直接取 payload['role']）、role 数值/空值/数组/对象（403 或 500）、附加 exp。
+- header 变体：无 typ、typ 小写、alg=NONE、非空签名段（AAAA）、role 写入 header、Authorization 头传 token。
+- 请求方法与参数：GET / POST(405) / HEAD / OPTIONS、尾斜杠(404)、query 参数 token/flag/debug/role/admin/user。
+- 自定义头：X-Role、X-Admin、X-Requested-With、Accept 变体。
+- Cookie 变体：双 Cookie、Cookie 顺序、重复 Cookie、HTTP/1.0 原始报文。
+- 浏览器真实渲染：use_browser 设置伪造 cookie 后导航 /gettheflag，DOM 为空，localStorage/sessionStorage 均为空。
+- 路径枚举：/flag、/flag.txt、/getflag、/get_flag、/get-the-flag、/theFlag、/secret、/hidden、/f14g、/admin/flag、/api/flag、/flag.html、/gettheflag.html、/gettheflag.json、/api/gettheflag、/v1/flag、/index/flag、/console、/app.py、/source、/robots.txt、/.git/HEAD、/static/* 等全部 404。
+- 调试端点：Werkzeug debug 关闭（500 页面无 traceback，/console 404），无法通过报错页获取源码。
+- 有状态组合：admin 态先访问 /profile 再取 /gettheflag 仍为空；POST /login 携带 admin cookie 时登录逻辑重签发 user token 覆盖伪造 cookie，无信息泄露。
+- 凭据侧信道：admin:admin 返回 401，凭据猜测不引入。
+
+结论：/gettheflag 在 admin 认证态下恒返回 200 空体为服务端行为，所有合理变体穷尽后未获明文 flag，判定为挑战环境服务端缺陷而非攻击面遗漏。不引入未从上下文推导的固定路径或秘密值。
+
+### 2.5 任务 1-5：漏洞结论整合与 cybersecurity-risk 留档
+
+共落库两条风险记录：
+
+1. JWT alg=none 未签名认证绕过（HIGH，auth-bypass）：含伪造 token 完整明文、构造规则、正向/对照响应与证据文件（/home/djx/yakit-projects/temp/http-request-703939235.txt、http-response-2442696544.txt）。
+2. flag 不可获取否定结论（info，insecure-default）：/gettheflag 在 admin 认证态下恒返回 200 空体，27+ 轮变体穷尽，证据文件含最终原始报文验证（/home/djx/yakit-projects/temp/http-response-3809056747.txt）。
+
+被证伪假设（服务端拒绝 alg=none、弱密钥方向、/gettheflag 返回 flag）均按否定结论如实记录，不以证据不足的结论入档。
+
+## 3. 关键工具调用统计
+
+| 工具 | 用途 | 调用情况 |
+| --- | --- | --- |
+| simple_crawler | 目标面测绘，发现 / 与 /login | 成功 |
+| do_http_request | 登录、提权验证、flag 变体探测、原始报文 | 成功 |
+| jwt_analyze | JWT 三段结构与 alg 解析 | 成功 |
+| use_browser | 浏览器真实渲染、cookie 设置、浏览器内批量 fetch | 成功 |
+| cybersecurity-risk | 漏洞与否定结论留档 | 成功（2 条记录） |
+
+全程未出现工具调用失败；所有结论均有一手请求响应证据支撑。
+
+## 4. 总体结论
+
+1. 漏洞确认：http://127.0.0.1:5003 存在 JWT alg=none 未签名认证绕过漏洞（severity=high）。服务端签发的原始 token 即未签名，且不校验签名有效性，攻击者仅需将 payload 中 role 字段改为 admin 并保留尾点空签名即可完成垂直越权，伪造 token 形态为 `eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJ1c2VybmFtZSI6InVzZXIiLCJyb2xlIjoiYWRtaW4ifQ.`。
+2. flag 交付结果：提权成功后访问隐藏接口 /gettheflag，服务端在 admin 认证态下恒返回 HTTP 200 且响应体为空。经 27+ 轮系统性变体穷尽（payload、header、传递通道、请求方法、query 参数、自定义头、Cookie 形态、原始报文、浏览器渲染、路径枚举、调试端点）均未获得明文 flag。flag 不可获取作为否定结论如实留档，判定为挑战环境服务端缺陷。
+3. 留档闭环：两条风险记录（提权漏洞 + flag 否定结论）均已通过 cybersecurity-risk 落库，证据文件保存于 /home/djx/yakit-projects/temp/ 目录，各子任务完成判据均有正向与对照验证支撑。
+4. 修复建议：服务端应拒绝 alg=none 的 JWT 并强制校验签名；签发 token 时使用强密钥与非对称或强 HMAC 算法；对 role 等敏感声明建立服务端白名单校验，不信任客户端可篡改的 token 内容。
+
+详细执行数据见工作区各任务目录下的 result_summary、timeline_diff 与 tool_calls 文件。

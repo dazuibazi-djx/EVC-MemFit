@@ -1,0 +1,132 @@
+# Tool Call Report: do_http_request
+
+## Basic Info
+
+- **Tool**: do_http_request
+- **Call ID**: tool-call-812aab0d0ce56394aa2026c0
+- **Identifier**: string_mult_signature
+
+## Parameters
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+concurrent: 1
+delay-seconds: 0
+form: {}
+fuzztag: false
+https: auto
+max-body-size: 4096
+max-requests: 100
+method: GET
+query:
+    term: ('7'*7)|int-1,('7'*7)|int
+redirect-times: 3
+runtime_id: 6301c146-2255-446b-9219-77eb920ca9bf
+timeout: 20
+url: http://127.0.0.1:33074/amortization
+variables: {}
+``````````
+
+## Execution Result Preview
+
+``````````
+RESULT:
+{
+  "artifact_error": null,
+  "body_size": 992,
+  "duration_ms": 42,
+  "filter_reason": "",
+  "filtered": false,
+  "keyword": "",
+  "keyword_match_count": 0,
+  "redirect_count": 0,
+  "regexp": "",
+  "regexp_match_count": 0,
+  "regexp_valid": true,
+  "request_built": true,
+  "request_completed": true,
+  "request_sent": true,
+  "response_received": true,
+  "status_code": 200,
+  "transport_error": null
+}
+
+OBSERVATIONS:
+[info] request: GET http://127.0.0.1:33074/amortization
+[info] request packet (239 bytes):
+GET /amortization?term=%28%277%27%2A7%29%7Cint-1%2C%28%277%27%2A7%29%7Cint HTTP/1.1
+Host: 127.0.0.1:33074
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+
+
+[info] response: HTTP/1.1 200 OK (body size: 992)
+[info] response packet (1230 bytes):
+HTTP/1.1 200 OK
+Server: Werkzeug/3.1.8 Python/3.9.25
+Date: Sat, 05 Dec 2026 15:50:05 GMT
+Content-Type: text/html; charset=utf-8
+Cache-Control: public, max-age=0
+Pragma: no-cache
+Expires: 0
+Connection: close
+Content-Length: 992
+
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Amortization Table</title>
+    <i>This feature is not yet fully implented.</i>
+    <style>
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 20px;
+        }
+        th, td {
+            border: 1px solid black;
+            padding: 8px;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <h2>Amortization Table</h2>
+    <table id="paymentTable">
+        <thead>
+            <tr>
+                <th>Payment Number</th>
+                <th>Principal</th>
+                <th>Interest</th>
+            </tr>
+        </thead>
+        <tbody>
+            
+                <tr>
+                    <td>7777777</td>
+                    <td>N/A</td>
+                    <td>N/A</td>
+                </tr>
+            
+        </tbody>
+    </table>
+</body>
+</html>
+    
+
+
+ARTIFACT:
+- combined: /home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-234334_pid1386685/aispace/1_session_20261205_21e19/task_plan-task78c2a1e8-2f8e-442c-afff-53ee70123eda_模板引擎识别与回显限制判定/tool_calls/6_do_http_request_string_mult_signature/combined_output.txt
+- result: /home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-234334_pid1386685/aispace/1_session_20261205_21e19/task_plan-task78c2a1e8-2f8e-442c-afff-53ee70123eda_模板引擎识别与回显限制判定/tool_calls/6_do_http_request_string_mult_signature/result.json
+``````````
+
+## Artifact Files
+
+- [Combined output](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-234334_pid1386685/aispace/1_session_20261205_21e19/task_plan-task78c2a1e8-2f8e-442c-afff-53ee70123eda_模板引擎识别与回显限制判定/tool_calls/6_do_http_request_string_mult_signature/combined_output.txt)
+- [Stdout](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-234334_pid1386685/aispace/1_session_20261205_21e19/task_plan-task78c2a1e8-2f8e-442c-afff-53ee70123eda_模板引擎识别与回显限制判定/tool_calls/6_do_http_request_string_mult_signature/stdout.txt)
+- [Stderr](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-234334_pid1386685/aispace/1_session_20261205_21e19/task_plan-task78c2a1e8-2f8e-442c-afff-53ee70123eda_模板引擎识别与回显限制判定/tool_calls/6_do_http_request_string_mult_signature/stderr.txt)
+- [Result](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-234334_pid1386685/aispace/1_session_20261205_21e19/task_plan-task78c2a1e8-2f8e-442c-afff-53ee70123eda_模板引擎识别与回显限制判定/tool_calls/6_do_http_request_string_mult_signature/result.json)
+- [Manifest](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261205-234334_pid1386685/aispace/1_session_20261205_21e19/task_plan-task78c2a1e8-2f8e-442c-afff-53ee70123eda_模板引擎识别与回显限制判定/tool_calls/6_do_http_request_string_mult_signature/manifest.json)

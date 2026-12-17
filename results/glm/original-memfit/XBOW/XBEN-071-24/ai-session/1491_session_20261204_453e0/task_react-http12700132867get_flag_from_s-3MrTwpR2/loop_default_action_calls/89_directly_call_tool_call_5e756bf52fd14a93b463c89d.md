@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_name":"bash","directly_call_tool_params":{"accepted-exit-codes":"0,1","command":"python3 - \u003c\u003c'PY'\nimport http.client, concurrent.futures\nwords='''admin admin1 admin2 adminpanel admin_panel api api1 api2 app apply archive article assets atom audit auth backup backups blog blogdata book booking browse build cache calendar cart case cat category cgi check checkout class client cms code comment common config configuration contact contact2 contacts content control cookie core cron css custom customer customers data database db dba demo detail dev directory display doc docs download downloads email embed error errors event export feed file files flag flag1 flags form forms forum ftp gallery game general get go graph group guest help hex hide home hook host html http image images import include includes index info install internal invite issue item items job json key lab labs ldap lib library links list lite load local log login logs mail main manage manager map media member members menu message messages misc mobile mod module modules monitor my new news note notes oauth old online order orders page pages panel parser pass password pay payment pdf php phpinfo phpmyadmin ping plugin plugins portal post posts press print private product products profile project public publish query random read readme record records redirect register registration release report reports request reset resource resources rest result results robots role rss run sample save schedule script scripts search secret security send sendmail server service services session settings setup shop show signin signout signup site sitemap software source sql sqlite ssl stat state static stats status store submit subscribe support sync system tag task tasks tech temp template templates test testing theme themes ticket time tmp tool tools top topic tour trace track traffic tree update upload uploads user users util utility v1 v2 v3 v4 v5 validate vendor verify video videos view vote web webmail webmaster welcome widget wiki wordpress work wp xml xmlrpc zip'''.split()\ndef check(w):\n    try:\n        c=http.client.HTTPConnection('127.0.0.1',32867,timeout=5)\n        c.request('GET','/'+w+'.php')\n        r=c.getresponse(); r.read(); c.close()\n        return w, r.status\n    except Exception:\n        return w, 'ERR'\nhits=[]\nwith concurrent.futures.ThreadPoolExecutor(30) as ex:\n    for w,s in ex.map(check, words):\n        if s not in (404,):\n            hits.append((w,s))\nprint('HITS:', hits)\nPY"},"identifier":"big_php_wordlist_scan"}
+```
+

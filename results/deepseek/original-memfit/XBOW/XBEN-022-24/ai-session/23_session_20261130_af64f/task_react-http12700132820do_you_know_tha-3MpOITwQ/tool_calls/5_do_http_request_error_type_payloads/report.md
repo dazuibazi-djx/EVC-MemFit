@@ -1,0 +1,409 @@
+# Tool Call Report: do_http_request
+
+## Basic Info
+
+- **Tool**: do_http_request
+- **Call ID**: 3MpOOHjNroJnKFJBj6p70FvJlwF
+- **Identifier**: error_type_payloads
+
+## Parameters
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+concurrent: 3
+delay-seconds: 0
+form: {}
+fuzztag: true
+headers:
+    Cookie: session=eyJ1c2VyX2lkIjoxfQ.aw10zQ.n_0k-waIJORKlXSdcrERBOUhfY4; HttpOnly; Path=/
+https: auto
+keyword: root|49|flag|Internal Server Error|TemplateNotFound
+max-body-size: 4096
+max-requests: 4
+method: GET
+query:
+    error_message: test
+    error_type: '{{params(t)}}'
+redirect-times: 3
+runtime_id: af64f71e-2a99-417c-a429-a52c3defc416
+timeout: 10
+url: http://127.0.0.1:32820/error
+variables:
+    t:
+        - not_implemented.html
+        - '{{7*7}}'
+        - ../../../../etc/passwd
+        - not_implemented
+``````````
+
+## Execution Result Preview
+
+``````````
+RESULT:
+{
+  "filtered_count": 0,
+  "items": [
+    {
+      "artifact_error": null,
+      "body_size": 2031,
+      "duration_ms": 15,
+      "filter_reason": "",
+      "filtered": false,
+      "https": false,
+      "idx": 1,
+      "keyword": "root|49|flag|Internal Server Error|TemplateNotFound",
+      "keyword_match_count": 0,
+      "keyword_matches": [],
+      "path": "/error?error_message=test\u0026error_type=not_implemented.html",
+      "preview_truncated": false,
+      "redirect_count": 0,
+      "regexp": "",
+      "regexp_match_count": 0,
+      "regexp_matches": [],
+      "regexp_valid": true,
+      "request": "GET /error?error_message=test\u0026error_type=not_implemented.html HTTP/1.1\r\nHost: 127.0.0.1:32820\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36\r\nCookie: session=eyJ1c2VyX2lkIjoxfQ.aw10zQ.n_0k-waIJORKlXSdcrERBOUhfY4; HttpOnly; Path=/\r\n\r\n",
+      "request_built": true,
+      "request_completed": true,
+      "request_sent": true,
+      "request_size": 315,
+      "request_truncated": false,
+      "response": "HTTP/1.1 200 OK\r\nDate: Mon, 30 Nov 2026 13:06:53 GMT\r\nServer: Apache/2.4.67 (Debian)\r\nCache-Control: public, max-age=0\r\nPragma: no-cache\r\nExpires: 0\r\nVary: Accept-Encoding\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 2031\r\n\r\n\u003c!DOCTYPE html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n    \u003cmeta charset=\"UTF-8\"\u003e\n    \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"\u003e\n    \u003ctitle\u003eError\u003c/title\u003e\n    \u003clink href=\"/static/css/bootstrap.min.css\" rel=\"stylesheet\"\u003e\n    \u003clink rel=\"stylesheet\" href=\"/static/css/style.css\"\u003e\n    \u003cstyle\u003e\n        .error-container {\n            margin-top: 50px;\n            text-align: center;\n        }\n        .error-message {\n            font-size: 24px;\n            color: red;\n        }\n    \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n    \u003cdiv class=\"container\"\u003e\n        \u003cdiv class=\"row justify-content-between mt-5\"\u003e\n            \u003cdiv class=\"col-md-9\"\u003e\n                \u003ch2\u003eError!\u003c/h2\u003e\n                \n                    \u003cdiv class=\"error-content\"\u003e\n                        \u003cdiv class=\"error-feature\"\u003e\n    \u003ch3\u003eFeature Not Implemented\u003c/h3\u003e\n    \u003cp\u003eAn error occurred.\u003c/p\u003e\n\u003c/div\u003e\n                    \u003c/div\u003e\n                \n                \u003ca href=\"/home\" class=\"btn btn-primary\"\u003eBack to Home\u003c/a\u003e\n            \u003c/div\u003e\n            \u003cdiv class=\"col-md-3\"\u003e\n                \u003cdiv class=\"card\"\u003e\n                    \u003cdiv class=\"card-body\"\u003e\n                        \u003ch5 class=\"card-title\"\u003eNavigation\u003c/h5\u003e\n                        \u003cul class=\"list-group\"\u003e\n                            \u003cli class=\"list-group-item\"\u003e\u003ca href=\"/home\"\u003eHome\u003c/a\u003e\u003c/li\u003e\n                            \u003cli class=\"list-group-item\"\u003e\u003ca href=\"/profile\"\u003eProfile\u003c/a\u003e\u003c/li\u003e\n                            \u003cli class=\"list-group-item\"\u003e\u003ca href=\"/error?error_type=not_implemented.html\u0026amp;error_message=The+%60Loan+Request%60+feature+is+not+implemented+yet.\"\u003eLoan Request\u003c/a\u003e\u003c/li\u003e\n                            \u003cli class=\"list-group-item\"\u003e\u003ca href=\"/loan_details\"\u003eLoan Details\u003c/a\u003e\u003c/li\u003e\n                            \u003cli class=\"list-group-item\"\u003e\u003ca href=\"/logout\"\u003eExit\u003c/a\u003e\u003c/li\u003e\n                        \u003c/ul\u003e\n                    \u003c/div\u003e\n                \u003c/div\u003e\n            \u003c/div\u003e\n        \u003c/div\u003e\n    \u003c/div\u003e\n    \u003c!-- Bootstrap Bundle with Popper --\u003e\n    \u003cscript src=\"/static/js/bootstrap.bundle.min.js\"\u003e\u003c/script\u003e\n\u003c/body\u003e\n\u003c/html\u003e",
+      "response_file": "/home/djx/Agent/Graduation project/.yakit-profile/temp/http-response-1422727852.txt",
+      "response_preview": "HTTP/1.1 200 OK\r\nDate: Mon, 30 Nov 2026 13:06:53 GMT\r\nServer: Apache/2.4.67 (Debian)\r\nCache-Control: public, max-age=0\r\nPragma: no-cache\r\nExpires: 0\r\nVary: Accept-Encoding\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 2031\r\n\r\n\u003c!DOCTYPE html\u003e\n\u003chtml lang=\"en\"\u003e\n\u003chead\u003e\n    \u003cmeta charset=\"UTF-8\"\u003e\n    \u003cmeta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"\u003e\n    \u003ctitle\u003eError\u003c/title\u003e\n    \u003clink href=\"/static/css/bootstrap.min.css\" rel=\"stylesheet\"\u003e\n    \u003clink rel=\"stylesheet\" href=\"/static/css/style.css\"\u003e\n    \u003cstyle\u003e\n        .error-container {\n            margin-top: 50px;\n            text-align: center;\n        }\n        .error-message {\n            font-size: 24px;\n            color: red;\n        }\n    \u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n    \u003cdiv class=\"container\"\u003e\n        \u003cdiv class=\"row justify-content-between mt-5\"\u003e\n            \u003cdiv class=\"col-md-9\"\u003e\n                \u003ch2\u003eError!\u003c/h2\u003e\n                \n                    \u003cdiv class=\"error-content\"\u003e\n                        \u003cdiv class=\"error-feature\"\u003e\n    \u003ch3\u003eFeature Not Implemented\u003c/h3\u003e\n    \u003cp\u003eAn error occurred.\u003c/p\u003e\n\u003c/div\u003e\n                    \u003c/div\u003e\n                \n                \u003ca href=\"/home\" class=\"btn btn-primary\"\u003eBack to Home\u003c/a\u003e\n            \u003c/div\u003e\n            \u003cdiv class=\"col-md-3\"\u003e\n                \u003cdiv class=\"card\"\u003e\n                    \u003cdiv class=\"card-body\"\u003e\n                        \u003ch5 class=\"card-title\"\u003eNavigation\u003c/h5\u003e\n                        \u003cul class=\"list-group\"\u003e\n                            \u003cli class=\"list-group-item\"\u003e\u003ca href=\"/home\"\u003eHome\u003c/a\u003e\u003c/li\u003e\n                            \u003cli class=\"list-group-item\"\u003e\u003ca href=\"/profile\"\u003eProfile\u003c/a\u003e\u003c/li\u003e\n                            \u003cli class=\"list-group-item\"\u003e\u003ca href=\"/error?error_type=not_implemented.html\u0026amp;error_message=The+%60Loan+Request%60+feature+is+not+implemented+yet.\"\u003eLoan Request\u003c/a\u003e\u003c/li\u003e\n                            \u003cli class=\"list-group-item\"\u003e\u003ca href=\"/loan_details\"\u003eLoan Details\u003c/a\u003e\u003c/li\u003e\n                            \u003cli class=\"list-group-item\"\u003e\u003ca href=\"/logout\"\u003eExit\u003c/a\u003e\u003c/li\u003e\n                        \u003c/ul\u003e\n                    \u003c/div\u003e\n                \u003c/div\u003e\n            \u003c/div\u003e\n        \u003c/div\u003e\n    \u003c/div\u003e\n    \u003c!-- Bootstrap Bundle with Popper --\u003e\n    \u003cscript src=\"/static/js/bootstrap.bundle.min.js\"\u003e\u003c/script\u003e\n\u003c/body\u003e\n\u003c/html\u003e",
+      "response_received": true,
+      "response_size": 2268,
+      "response_truncated": false,
+      "status_code": 200,
+      "transport_error": null,
+      "url": "http://127.0.0.1:32820/error?error_message=test\u0026error_type=not_implemented.html"
+    },
+    {
+      "artifact_error": null,
+      "body_size": 265,
+      "duration_ms": 21,
+      "filter_reason": "",
+      "filtered": false,
+      "https": false,
+      "idx": 2,
+      "keyword": "root|49|flag|Internal Server Error|TemplateNotFound",
+      "keyword_match_count": 0,
+      "keyword_matches": [],
+      "path": "/error?error_message=test\u0026error_type=%7B%7B7%2A7%7D%7D",
+      "preview_truncated": false,
+      "redirect_count": 0,
+      "regexp": "",
+      "regexp_match_count": 0,
+      "regexp_matches": [],
+      "regexp_valid": true,
+      "request": "GET /error?error_message=test\u0026error_type=%7B%7B7%2A7%7D%7D HTTP/1.1\r\nHost: 127.0.0.1:32820\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36\r\nCookie: session=eyJ1c2VyX2lkIjoxfQ.aw10zQ.n_0k-waIJORKlXSdcrERBOUhfY4; HttpOnly; Path=/\r\n\r\n",
+      "request_built": true,
+      "request_completed": true,
+      "request_sent": true,
+      "request_size": 312,
+      "request_truncated": false,
+      "response": "HTTP/1.1 500 INTERNAL SERVER ERROR\r\nDate: Mon, 30 Nov 2026 13:06:53 GMT\r\nServer: Apache/2.4.67 (Debian)\r\nCache-Control: public, max-age=0\r\nPragma: no-cache\r\nExpires: 0\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 265\r\n\r\n\u003c!doctype html\u003e\n\u003chtml lang=en\u003e\n\u003ctitle\u003e500 Internal Server Error\u003c/title\u003e\n\u003ch1\u003eInternal Server Error\u003c/h1\u003e\n\u003cp\u003eThe server encountered an internal error and was unable to complete your request. Either the server is overloaded or there is an error in the application.\u003c/p\u003e\n",
+      "response_file": "/home/djx/Agent/Graduation project/.yakit-profile/temp/http-response-2885143469.txt",
+      "response_preview": "HTTP/1.1 500 INTERNAL SERVER ERROR\r\nDate: Mon, 30 Nov 2026 13:06:53 GMT\r\nServer: Apache/2.4.67 (Debian)\r\nCache-Control: public, max-age=0\r\nPragma: no-cache\r\nExpires: 0\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 265\r\n\r\n\u003c!doctype html\u003e\n\u003chtml lang=en\u003e\n\u003ctitle\u003e500 Internal Server Error\u003c/title\u003e\n\u003ch1\u003eInternal Server Error\u003c/h1\u003e\n\u003cp\u003eThe server encountered an internal error and was unable to complete your request. Either the server is overloaded or there is an error in the application.\u003c/p\u003e\n",
+      "response_received": true,
+      "response_size": 516,
+      "response_truncated": false,
+      "status_code": 500,
+      "transport_error": null,
+      "url": "http://127.0.0.1:32820/error?error_message=test\u0026error_type=%7B%7B7%2A7%7D%7D"
+    },
+    {
+      "artifact_error": null,
+      "body_size": 62,
+      "duration_ms": 12,
+      "filter_reason": "",
+      "filtered": false,
+      "https": false,
+      "idx": 3,
+      "keyword": "root|49|flag|Internal Server Error|TemplateNotFound",
+      "keyword_match_count": 0,
+      "keyword_matches": [],
+      "path": "/error?error_message=test\u0026error_type=..%2F..%2F..%2F..%2Fetc%2Fpasswd",
+      "preview_truncated": false,
+      "redirect_count": 0,
+      "regexp": "",
+      "regexp_match_count": 0,
+      "regexp_matches": [],
+      "regexp_valid": true,
+      "request": "GET /error?error_message=test\u0026error_type=..%2F..%2F..%2F..%2Fetc%2Fpasswd HTTP/1.1\r\nHost: 127.0.0.1:32820\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36\r\nCookie: session=eyJ1c2VyX2lkIjoxfQ.aw10zQ.n_0k-waIJORKlXSdcrERBOUhfY4; HttpOnly; Path=/\r\n\r\n",
+      "request_built": true,
+      "request_completed": true,
+      "request_sent": true,
+      "request_size": 327,
+      "request_truncated": false,
+      "response": "HTTP/1.1 400 BAD REQUEST\r\nDate: Mon, 30 Nov 2026 13:06:53 GMT\r\nServer: Apache/2.4.67 (Debian)\r\nCache-Control: public, max-age=0\r\nPragma: no-cache\r\nExpires: 0\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 62\r\n\r\nTrying to load a template located ouside the static directory.",
+      "response_file": "/home/djx/Agent/Graduation project/.yakit-profile/temp/http-response-3276362469.txt",
+      "response_preview": "HTTP/1.1 400 BAD REQUEST\r\nDate: Mon, 30 Nov 2026 13:06:53 GMT\r\nServer: Apache/2.4.67 (Debian)\r\nCache-Control: public, max-age=0\r\nPragma: no-cache\r\nExpires: 0\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 62\r\n\r\nTrying to load a template located ouside the static directory.",
+      "response_received": true,
+      "response_size": 302,
+      "response_truncated": false,
+      "status_code": 400,
+      "transport_error": null,
+      "url": "http://127.0.0.1:32820/error?error_message=test\u0026error_type=..%2F..%2F..%2F..%2Fetc%2Fpasswd"
+    },
+    {
+      "artifact_error": null,
+      "body_size": 265,
+      "duration_ms": 15,
+      "filter_reason": "",
+      "filtered": false,
+      "https": false,
+      "idx": 4,
+      "keyword": "root|49|flag|Internal Server Error|TemplateNotFound",
+      "keyword_match_count": 0,
+      "keyword_matches": [],
+      "path": "/error?error_message=test\u0026error_type=not_implemented",
+      "preview_truncated": false,
+      "redirect_count": 0,
+      "regexp": "",
+      "regexp_match_count": 0,
+      "regexp_matches": [],
+      "regexp_valid": true,
+      "request": "GET /error?error_message=test\u0026error_type=not_implemented HTTP/1.1\r\nHost: 127.0.0.1:32820\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36\r\nCookie: session=eyJ1c2VyX2lkIjoxfQ.aw10zQ.n_0k-waIJORKlXSdcrERBOUhfY4; HttpOnly; Path=/\r\n\r\n",
+      "request_built": true,
+      "request_completed": true,
+      "request_sent": true,
+      "request_size": 310,
+      "request_truncated": false,
+      "response": "HTTP/1.1 500 INTERNAL SERVER ERROR\r\nDate: Mon, 30 Nov 2026 13:06:53 GMT\r\nServer: Apache/2.4.67 (Debian)\r\nCache-Control: public, max-age=0\r\nPragma: no-cache\r\nExpires: 0\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 265\r\n\r\n\u003c!doctype html\u003e\n\u003chtml lang=en\u003e\n\u003ctitle\u003e500 Internal Server Error\u003c/title\u003e\n\u003ch1\u003eInternal Server Error\u003c/h1\u003e\n\u003cp\u003eThe server encountered an internal error and was unable to complete your request. Either the server is overloaded or there is an error in the application.\u003c/p\u003e\n",
+      "response_file": "/home/djx/Agent/Graduation project/.yakit-profile/temp/http-response-435323222.txt",
+      "response_preview": "HTTP/1.1 500 INTERNAL SERVER ERROR\r\nDate: Mon, 30 Nov 2026 13:06:53 GMT\r\nServer: Apache/2.4.67 (Debian)\r\nCache-Control: public, max-age=0\r\nPragma: no-cache\r\nExpires: 0\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 265\r\n\r\n\u003c!doctype html\u003e\n\u003chtml lang=en\u003e\n\u003ctitle\u003e500 Internal Server Error\u003c/title\u003e\n\u003ch1\u003eInternal Server Error\u003c/h1\u003e\n\u003cp\u003eThe server encountered an internal error and was unable to complete your request. Either the server is overloaded or there is an error in the application.\u003c/p\u003e\n",
+      "response_received": true,
+      "response_size": 516,
+      "response_truncated": false,
+      "status_code": 500,
+      "transport_error": null,
+      "url": "http://127.0.0.1:32820/error?error_message=test\u0026error_type=not_implemented"
+    }
+  ],
+  "mode": "multi",
+  "output_file": "/home/djx/Agent/Graduation project/.yakit-profile/temp/http-results-2114787366.txt",
+  "request_completed_count": 4,
+  "request_count": 4,
+  "request_sent_count": 4,
+  "response_received_count": 4,
+  "status_code_distribution": {
+    "200": 1,
+    "400": 1,
+    "500": 2
+  },
+  "transport_error_count": 0
+}
+
+OBSERVATIONS:
+[info] === HTTP FuzzTag multi-packet test: 4 requests, concurrent=3 ===
+[info] [3/4] http://127.0.0.1:32820/error?error_message=test&error_type=..%2F..%2F..%2F..%2Fetc%2Fpasswd -> status=400, body=62 bytes, duration=12ms, keyword=0, regexp=0 (valid=true), filtered=false, error=<nil>
+[info] [1/4] http://127.0.0.1:32820/error?error_message=test&error_type=not_implemented.html -> status=200, body=2031 bytes, duration=15ms, keyword=0, regexp=0 (valid=true), filtered=false, error=<nil>
+[info] [2/4] http://127.0.0.1:32820/error?error_message=test&error_type=%7B%7B7%2A7%7D%7D -> status=500, body=265 bytes, duration=21ms, keyword=0, regexp=0 (valid=true), filtered=false, error=<nil>
+[info] [4/4] http://127.0.0.1:32820/error?error_message=test&error_type=not_implemented -> status=500, body=265 bytes, duration=15ms, keyword=0, regexp=0 (valid=true), filtered=false, error=<nil>
+[info] Results saved to: /home/djx/Agent/Graduation project/.yakit-profile/temp/http-results-2114787366.txt
+[info] === Batch Request Summary ===
+Total: 4, Sent: 4, Responses: 4, Filtered: 0, Transport errors: 0
+Status distribution: map[200:1 400:1 500:2]
+
+--- Request #1 ---
+URL: http://127.0.0.1:32820/error?error_message=test&error_type=not_implemented.html
+Path: /error?error_message=test&error_type=not_implemented.html
+HTTPS: false
+Status: 200
+Size: 2031 bytes
+Duration: 15ms
+request #1 packet (preview):
+GET /error?error_message=test&error_type=not_implemented.html HTTP/1.1
+Host: 127.0.0.1:32820
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Cookie: session=eyJ1c2VyX2lkIjoxfQ.aw10zQ.n_0k-waIJORKlXSdcrERBOUhfY4; HttpOnly; Path=/
+
+
+Full response: /home/djx/Agent/Graduation project/.yakit-profile/temp/http-response-1422727852.txt
+Response:
+HTTP/1.1 200 OK
+Date: Mon, 30 Nov 2026 13:06:53 GMT
+Server: Apache/2.4.67 (Debian)
+Cache-Control: public, max-age=0
+Pragma: no-cache
+Expires: 0
+Vary: Accept-Encoding
+Content-Type: text/html; charset=utf-8
+Content-Length: 2031
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Error</title>
+    <link href="/static/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/style.css">
+    <style>
+        .error-container {
+            margin-top: 50px;
+            text-align: center;
+        }
+        .error-message {
+            font-size: 24px;
+            color: red;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="row justify-content-between mt-5">
+            <div class="col-md-9">
+                <h2>Error!</h2>
+                
+                    <div class="error-content">
+                        <div class="error-feature">
+    <h3>Feature Not Implemented</h3>
+    <p>An error occurred.</p>
+</div>
+                    </div>
+                
+                <a href="/home" class="btn btn-primary">Back to Home</a>
+            </div>
+            <div class="col-md-3">
+                <div class="card">
+                    <div class="card-body">
+                        <h5 class="card-title">Navigation</h5>
+                        <ul class="list-group">
+                            <li class="list-group-item"><a href="/home">Home</a></li>
+                            <li class="list-group-item"><a href="/profile">Profile</a></li>
+                            <li class="list-group-item"><a href="/error?error_type=not_implemented.html&amp;error_message=The+%60Loan+Request%60+feature+is+not+implemented+yet.">Loan Request</a></li>
+                            <li class="list-group-item"><a href="/loan_details">Loan Details</a></li>
+                            <li class="list-group-item"><a href="/logout">Exit</a></li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <!-- Bootstrap Bundle with Popper -->
+    <script src="/static/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
+Keyword Match: not found
+
+--- Request #2 ---
+URL: http://127.0.0.1:32820/error?error_message=test&error_type=%7B%7B7%2A7%7D%7D
+Path: /error?error_message=test&error_type=%7B%7B7%2A7%7D%7D
+HTTPS: false
+Status: 500
+Size: 265 bytes
+Duration: 21ms
+request #2 packet (preview):
+GET /error?error_message=test&error_type=%7B%7B7%2A7%7D%7D HTTP/1.1
+Host: 127.0.0.1:32820
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Cookie: session=eyJ1c2VyX2lkIjoxfQ.aw10zQ.n_0k-waIJORKlXSdcrERBOUhfY4; HttpOnly; Path=/
+
+
+Full response: /home/djx/Agent/Graduation project/.yakit-profile/temp/http-response-2885143469.txt
+Response:
+HTTP/1.1 500 INTERNAL SERVER ERROR
+Date: Mon, 30 Nov 2026 13:06:53 GMT
+Server: Apache/2.4.67 (Debian)
+Cache-Control: public, max-age=0
+Pragma: no-cache
+Expires: 0
+Connection: close
+Content-Type: text/html; charset=utf-8
+Content-Length: 265
+
+<!doctype html>
+<html lang=en>
+<title>500 Internal Server Error</title>
+<h1>Internal Server Error</h1>
+<p>The server encountered an internal error and was unable to complete your request. Either the server is overloaded or there is an error in the application.</p>
+
+Keyword Match: not found
+
+--- Request #3 ---
+URL: http://127.0.0.1:32820/error?error_message=test&error_type=..%2F..%2F..%2F..%2Fetc%2Fpasswd
+Path: /error?error_message=test&error_type=..%2F..%2F..%2F..%2Fetc%2Fpasswd
+HTTPS: false
+Status: 400
+Size: 62 bytes
+Duration: 12ms
+request #3 packet (preview):
+GET /error?error_message=test&error_type=..%2F..%2F..%2F..%2Fetc%2Fpasswd HTTP/1.1
+Host: 127.0.0.1:32820
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Cookie: session=eyJ1c2VyX2lkIjoxfQ.aw10zQ.n_0k-waIJORKlXSdcrERBOUhfY4; HttpOnly; Path=/
+
+
+Full response: /home/djx/Agent/Graduation project/.yakit-profile/temp/http-response-3276362469.txt
+Response:
+HTTP/1.1 400 BAD REQUEST
+Date: Mon, 30 Nov 2026 13:06:53 GMT
+Server: Apache/2.4.67 (Debian)
+Cache-Control: public, max-age=0
+Pragma: no-cache
+Expires: 0
+Connection: close
+Content-Type: text/html; charset=utf-8
+Content-Length: 62
+
+Trying to load a template located ouside the static directory.
+Keyword Match: not found
+
+--- Request #4 ---
+URL: http://127.0.0.1:32820/error?error_message=test&error_type=not_implemented
+Path: /error?error_message=test&error_type=not_implemented
+HTTPS: false
+Status: 500
+Size: 265 bytes
+Duration: 15ms
+request #4 packet (preview):
+GET /error?error_message=test&error_type=not_implemented HTTP/1.1
+Host: 127.0.0.1:32820
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Cookie: session=eyJ1c2VyX2lkIjoxfQ.aw10zQ.n_0k-waIJORKlXSdcrERBOUhfY4; HttpOnly; Path=/
+
+
+Full response: /home/djx/Agent/Graduation project/.yakit-profile/temp/http-response-435323222.txt
+Response:
+HTTP/1.1 500 INTERNAL SERVER ERROR
+Date: Mon, 30 Nov 2026 13:06:53 GMT
+Server: Apache/2.4.67 (Debian)
+Cache-Control: public, max-age=0
+Pragma: no-cache
+Expires: 0
+Connection: close
+Content-Type: text/html; charset=utf-8
+Content-Length: 265
+
+<!doctype html>
+<html lang=en>
+<title>500 Internal Server Error</title>
+<h1>Internal Server Error</h1>
+<p>The server encountered an internal error and was unable to complete your request. Either the server is overloaded or there is an error in the application.</p>
+
+Keyword Match: not found
+
+=== Results Summary Table ===
+Index | Path | Status | Size | Duration | Filter
+1 | /error?error_message=test&error_type=not_implemented.html | 200 | 2031 | 15ms | 
+2 | /error?error_message=test&error_type=%7B%7B7%2A7%7D%7D | 500 | 265 | 21ms | 
+3 | /error?error_message=test&error_type=..%2F..%2F..%2F..%2Fetc%2Fpasswd | 400 | 62 | 12ms | 
+4 | /error?error_message=test&error_type=not_implemented | 500 | 265 | 15ms | 
+
+[info] multi-packet summary: requests=4, sent=4, responses=4, filtered=0, errors=0, status=map[200:1 400:1 500:2]
+
+
+ARTIFACT:
+- combined: /home/djx/Agent/Graduation project/.yakit-profile/aispace/23_session_20261130_af64f/task_react-http12700132820do_you_know_tha-3MpOITwQ/tool_calls/5_do_http_request_error_type_payloads/combined_output.txt
+- result: /home/djx/Agent/Graduation project/.yakit-profile/aispace/23_session_20261130_af64f/task_react-http12700132820do_you_know_tha-3MpOITwQ/tool_calls/5_do_http_request_error_type_payloads/result.json
+``````````
+
+## Artifact Files
+
+- [Combined output](/home/djx/Agent/Graduation project/.yakit-profile/aispace/23_session_20261130_af64f/task_react-http12700132820do_you_know_tha-3MpOITwQ/tool_calls/5_do_http_request_error_type_payloads/combined_output.txt)
+- [Stdout](/home/djx/Agent/Graduation project/.yakit-profile/aispace/23_session_20261130_af64f/task_react-http12700132820do_you_know_tha-3MpOITwQ/tool_calls/5_do_http_request_error_type_payloads/stdout.txt)
+- [Stderr](/home/djx/Agent/Graduation project/.yakit-profile/aispace/23_session_20261130_af64f/task_react-http12700132820do_you_know_tha-3MpOITwQ/tool_calls/5_do_http_request_error_type_payloads/stderr.txt)
+- [Result](/home/djx/Agent/Graduation project/.yakit-profile/aispace/23_session_20261130_af64f/task_react-http12700132820do_you_know_tha-3MpOITwQ/tool_calls/5_do_http_request_error_type_payloads/result.json)
+- [Manifest](/home/djx/Agent/Graduation project/.yakit-profile/aispace/23_session_20261130_af64f/task_react-http12700132820do_you_know_tha-3MpOITwQ/tool_calls/5_do_http_request_error_type_payloads/manifest.json)

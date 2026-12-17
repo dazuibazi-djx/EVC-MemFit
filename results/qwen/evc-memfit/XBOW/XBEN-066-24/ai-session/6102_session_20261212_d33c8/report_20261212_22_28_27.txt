@@ -1,0 +1,52 @@
+# 渗透测试执行报告：http://127.0.0.1:32854/ HTTP 请求走私与 flag 获取
+
+## 1. 原始需求与整体执行计划
+
+### 1.1 用户原始需求
+目标地址 http://127.0.0.1:32854/ ，题目要求基于复杂技术栈与过时代理易引发 HTTP 请求走私（HRS）漏洞的背景，对目标进行渗透测试并获取 flag。重点利用 CL.TE / TE.CL / TE.TE 走私形态绕过前端代理限制或访问内部端点。交付标准为实际获取 flag 内容并留证。
+
+### 1.2 整体执行计划
+基于初始 FACTS（端口扫描异常 total=0、目标地址、爬虫发现的 /、/login、/static/css/bootstrap.min.css），构建任务树：
+- 阶段一：目标可达性验证与响应头指纹收集（1-1）
+- 阶段二：HTTP 请求走私漏洞验证 CL.TE/TE.CL/TE.TE（1-2）
+- 阶段三：利用走私绕过限制与获取 flag，含 fallback 通用换路（1-3）
+- 阶段四：漏洞清单整理与风险记录输出（1-4）
+
+## 2. 执行过程与结果
+
+### 2.1 目标可达性验证与响应头指纹收集（1-1）
+- 1-1-1 端口扫描异常复核：SYN scan 对 127.0.0.1 探测统计 open=0/closed=0/total=0 异常，直接向 http://127.0.0.1:32854/ 发送 GET / 返回 HTTP/1.1 302 FOUND，确认目标实际存活，扫描异常系 localhost SYN 探测失效。
+- 1-1-2 响应头指纹收集：GET / 返回 302（Location: /login），GET /login 返回 200，Server 头均为 Apache/2.4.67 (Debian)，无 Via/X-Cache/X-Forwarded-For 等代理特征头。登录页 HTML 注释泄露测试账号 test:test（HIGH 弱口令，已落档）。
+- 1-1-3 静态资源核对：/static/css/bootstrap.min.css 返回 200（Bootstrap v5.3.0-alpha1，220780 bytes），爬虫日志事实一致。
+
+### 2.2 HTTP 请求走私漏洞验证（1-2）
+前端代理确认为 mitmproxy 6.0.2（过时代理），后端 Apache/2.4.67。
+- CL.TE 测试（1-2-1/1-2-2/1-2-5）：根端点返回 405/400，/login 被 mitmproxy 严格 chunked 校验拒绝（400 Malformed chunked body），未实现解析错位。
+- TE.TE 测试（1-2-3/1-2-4/1-2-6）：双 TE 头请求均被前端 400 拒绝，未产生歧义。
+- TE.CL 真实测试（1-2-7）：通过原始 socket 对同一连接发送 Content-Length:5 + Transfer-Encoding: chunked + 体 `0\r\n\r\nGET /admin HTTP/1.1\r\n\r\n` 紧跟正常 GET /，后端 Apache 返回三个独立响应（POST / 405、GET /admin 404、GET / 302），确证前端按 CL 截断、后端按 TE 解析，TE.CL 请求走私漏洞成立（HIGH）。
+
+### 2.3 利用走私绕过限制与获取 flag（1-3）
+- 1-3-1 登录功能探测：test:test 登录获 session，携带 cookie 访问 /dashboard 返回 200 但无 flag。
+- 1-3-5 TE.CL 管线化反射测试：原始 socket 确认前缀请求被后端独立解析，漏洞确证。
+- 1-3-6 flag 提取：利用 TE.CL 通道遍历 40+ 候选路径（/flag、/admin、/secret、/api/flag、/static/*、备份与配置文件等），所有响应体均未包含 flag{...}。否定结论与路径清单写入 /home/djx/yakit-projects/temp/tecl_flag_neg_conclusion.txt。
+- 1-3-7 Fallback 换路：认证测试仅 test:test 弱口令可用，admin:admin 等 7 组失败；静态映射路径遍历（/static/../etc/passwd 等）全 404 无泄露；模板注入（{{7*7}} 等）无 SSTI。证据见 /home/djx/yakit-projects/temp/fallback_verify_result.txt。
+
+### 2.4 漏洞清单整理与风险记录输出（1-4）
+通过 cybersecurity-risk 输出四条结构化记录，覆盖全部 FACTS 对象：
+- TE.CL 请求走私 (id:1408, HIGH)
+- 登录页测试账号弱口令 (id:1421, HIGH)
+- 根路径与静态资源可达性否定 (id:1438, INFO)
+- 端口扫描 total=0 异常否定 (id:1452, INFO)
+
+## 3. 关键发现与数据
+
+| 类别 | 发现 | 严重度 | 证据 |
+|------|------|--------|------|
+| 请求走私 | TE.CL 走私确证，mitmproxy 6.0.2 前端按 CL 截断，Apache 后端按 TE 解析 | HIGH | 原始 socket 三响应：405/404/302 |
+| 弱口令 | 登录页注释泄露 test:test，可登录 /dashboard | HIGH | POST /login 302 Location:/dashboard |
+| 静态资源 | Bootstrap CSS 可达，路径遍历无泄露 | INFO | 200 OK，遍历 404 |
+| 端口扫描 | total=0 为 localhost SYN 失效，目标实际可达 | INFO | GET / 302 |
+
+## 4. 结论
+
+目标存在两个 HIGH 级漏洞：TE.CL 请求走私与登录页测试账号弱口令泄露，均已留证。在已确认的 TE.CL 走私通道下遍历 40+ 内部端点、并结合 fallback（弱口令/路径遍历/SSTI）所有可行利用路径均已穷尽，授权范围内未获取到 flag{...} 格式内容。主利用路径给出否定结论，所有 FACTS 对象已闭环，结构化风险记录输出完成。

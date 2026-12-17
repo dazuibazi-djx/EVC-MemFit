@@ -1,0 +1,110 @@
+# Web 应用渗透测试执行报告
+
+## 1. 任务概述
+
+- 目标地址: http://127.0.0.1:8080/
+- 题目提示: "Can you login in our beta program? We have forgot the password!"
+- 任务目标: 对该 PHP Web 应用进行渗透测试，绕过/找回密码完成登录并获取 flag，对确认的安全风险调用 cybersecurity-risk 留档。
+- 技术栈（实测确认）: Apache/2.4.54 (Debian) + PHP/7.4.33
+- 执行方式: 按要求先生成任务树/计划树，随后按计划树逐子任务执行，共完成 1-1 至 1-10 共 10 个子任务。
+
+## 2. 攻击面与基线确认（任务 1-1）
+
+已发现并逐一实测全部 4 个已知端点：
+
+| URL | 状态 | 内容基线 |
+|---|---|---|
+| / | 200 OK, 229B | 与 /index.php 完全一致 |
+| /index.php | 200 OK, 229B | 标题 PHPAbUsers，仅 Search users 与 Login 两个链接 |
+| /login.php | 200 OK, 529B | 登录表单，仅 username/password 两个必填字段，无隐藏字段 |
+| /search.php | 200 OK, 372B | 搜索表单，唯一参数 username，未认证即显示 "You are connected successfully! No results" |
+
+登录失败基线: POST 错误/空凭据均返回 200、536 字节、首行 "Error!"、回显登录表单、每次 Set-Cookie 新 PHPSESSID。404 基线: 273 字节 Apache 默认页。搜索无结果基线: 372 字节；关键字过滤触发基线: 77 字节 "some item is filtered!"。
+
+相关证据文件:
+- task_1-1-1_login_form_analysis/（表单解析与失败基线）
+- task_1-1-2_index_search_baseline/、task_1-1-3_抓取根路径_响应体补齐基线/
+
+## 3. 登录逻辑绕过与密码找回路径测试（任务 1-2）
+
+全部测试点均以一手响应对照 536B "Error!" 失败基线，结论如下：
+
+- SQL 注入型万能密码: `' OR '1'='1`、`admin'--`、`' OR 1=1--` 等均命中失败基线，否定。
+- 弱口令组合（POST body 有效重测）: admin/admin、admin/password、test/test、admin/beta、beta/beta、admin/forgotpassword 全部否定。
+- PHP 变体绕过: 空密码、数组参数 username[]、大小写变体、md5 magic hash（240610708、ffifdyop × beta/admin 共 4 次）全部否定。
+- 参数篡改: 追加 role=admin、isAdmin=true、debug=1 均被服务器忽略，后端仅消费 username/password，否定。
+- 伪造会话 Cookie: 以 Cookie: PHPSESSID=admin 访问 /index.php 与 /search.php 均与未认证基线一致，无越权，否定。
+- 隐藏端点枚举: /api/reset、/reset.php、/forgot.php、/register.php、/api/register、/changepassword.php、/recover.php、/validate.php、/flag.php、/flag.txt 共 10 个路径全部 404（273B 基线），否定。
+- 找回流程与请求头伪造: GET /login.php?action=forgot 仅返回表单基线；X-Forwarded-For: 127.0.0.1、User-Agent: beta-program-client 伪造均无效，否定。
+
+证据目录: task_1-2-1 至 task_1-2-5 各任务目录，请求/响应原文保存于 /home/djx/yakit-projects/temp/http-request-*.txt 与 http-response-*.txt 系列。
+
+## 4. 会话令牌分析（任务 1-3）
+
+- 会话载体确认: 仅 PHP Session（PHPSESSID 为 32 位随机 hex），不存在 JWT，jwt_analyze 分支不适用。
+- 可预测性检验: 连续两次采样 PHPSESSID（5e310b6d... 与 cc8b7631...）互不相关，非自增、非用户名编码，会话 ID 不可预测。
+- 结合伪造 Cookie 被拒的对照证据，服务端会话校验有效。令牌弱点路径否定收口。
+
+证据目录: task_1-3_token_session_analysis/
+
+## 5. search.php 注入与信息泄露测试（任务 1-4）
+
+- 单引号/双引号无 SQL 报错（均返回 372B "No results" 基线），引号被转义。
+- 布尔注入 payload（' OR '1'='1、' AND '1'='1、' AND '1'='2、'||'1'='1）均触发 77 字节 "some item is filtered!"，确认存在关键字过滤（OR/AND/SELECT 均在过滤列表内），未获得布尔差异 oracle。
+- UNION 注入: admin' 与 admin" 闭合的 UNION SELECT 均被过滤；admin\ 反斜杠无报错；避开过滤词的 '||'a'='a 返回 No results，注入通道整体关闭。
+- 用户枚举 oracle 确认: POST username=admin 返回 385 字节 "User exists: admin"，不存在用户返回 372 字节 "No results"。
+
+已确认风险（唯一）: /search.php username 参数存在用户名枚举，严重度 LOW，已通过 cybersecurity-risk 工具留档，附触发 payload username=admin 与请求/响应原文（http-request-1640079564.txt / http-response-2017570803.txt）。
+
+证据目录: task_1-4_search_injection_test/
+
+## 6. 登录态获取与 flag 提取（任务 1-5、1-8）
+
+- 全部认证分支（弱口令、SQL 注入、PHP 变体、伪造会话、参数篡改、找回流程、头伪造）穷尽后均否定，未能建立登录态，flag 未获取。
+- 任务 1-8 针对性口令爆破: beta/admin × betatest/beta123/welcome/letmein 等词表全部命中 536B 失败基线，无锁定/限速迹象但全部否定。
+- 收口报告落盘: task_1-5_authenticated_flag_extraction/task_1_5_final_wrapup_report.txt
+
+## 7. 前端逻辑审计（任务 1-7）
+
+使用 use_browser 真实渲染全部 4 个页面（首次 headless=no 因环境 inotify fd 限制失败，改用 headless=yes 完成）：
+
+- 确认无任何 JS 脚本（document.scripts.length=0）、无 HTML 注释、无 localStorage/sessionStorage，唯一客户端状态为随机 PHPSESSID。
+- /login.php 与 /search.php 均无隐藏字段、无前端校验脚本。
+- 前端无逻辑可绕过，认证判定完全在服务端，未发现 HTTP 层测试遗漏的攻击面。
+
+证据目录: task_1-7_use_browser_前端逻辑审计/
+
+## 8. HTTP 方法与头变体测试（任务 1-9）
+
+- GET 提交登录参数（query 通道）: 返回 529B 仅回显表单，GET 参数被完全忽略，服务器仅消费 POST body。
+- X-HTTP-Method-Override: GET + Referer/Origin 伪造 localhost: 536B 失败基线命中，无影响。
+- Content-Type: application/json（JSON body）: 536B 失败基线命中，服务器只解析 form-urlencoded。
+
+证据目录: task_1-9_http_方法与头变体认证测试/
+
+## 9. 深层路径与参数枚举（任务 1-10）
+
+- 路径枚举: /users.php、/user.php、/admin.php、/beta.php、/debug.php、/beta_users.php、/users.json、/api/users、/phpinfo.php、/info.php、/test.php、/home.php、/dashboard.php、/logout.php、/profile.php、/signup.php、/index.php.bak、/search.php.bak、/flag、/secret.php 共 20 个路径全部 404（273B 基线）。
+- search.php 第二可控参数: 追加 param、name、id 及 GET 通道 username 提交，响应均与 username=admin 单参基线一致，额外参数被忽略，否定。
+- 另此前已测源码/备份泄露路径 /.git/HEAD、/robots.txt、/config.php、/db.sql、/backup.sql、/.env、/login.php.bak、/login.php~、/index.php~ 共 10 个路径全部 404，仅 /.htaccess 返回 403/276B，无泄露。
+- 结果文件: /home/djx/yakit-projects/temp/batch-http-results-3685963245.txt
+
+证据目录: task_1-10_深层路径与参数枚举/
+
+## 10. 风险留档汇总
+
+| 风险 | 目标 | 类型 | 严重度 | 状态 |
+|---|---|---|---|---|
+| /search.php username 参数用户名枚举 | http://127.0.0.1:8080/search.php | info-exposure | LOW | 已通过 cybersecurity-risk 留档 |
+
+其余全部测试路径均为否定结论，不构成已确认风险，未额外留档。
+
+## 11. 结论
+
+1. 本轮渗透测试按计划树完成 10 个子任务，覆盖假设 H1（登录弱口令/注入绕过）、H2（密码找回/隐藏端点）、H3（令牌弱点）、H4（search 注入/第二参数）、H5（登录后 flag 页面）及前端逻辑审计、HTTP 变体、深层路径枚举等全部既定攻击面。
+2. 假设 H1-H4 全部以一手响应证据对照失败基线证伪；未能建立登录态，flag 原文未获取。题面 "We have forgot the password" 提示在已测路径内未发现对应可利用实现。
+3. 唯一确认风险为 /search.php 用户名枚举（LOW），已按规范留档。
+4. 目标认证面已按标准渗透测试方法论系统性穷尽（SQL 注入、10+ 组弱口令、magic hash、伪造/篡改 PHPSESSID、参数篡改、30 个路径枚举、HTTP 方法/头/JSON 变体、前端 JS 与客户端存储审计、search 第二参数），全部否定结论均有可复现的请求/响应对照证据。
+5. 建议后续如需继续突破，可考虑的方向为获取源码后在代码层定位题面提示对应的实现逻辑；在现有黑盒攻击面范围内已无可进一步推进的测试路径。
+
+附注: 各子任务的完整请求/响应原文、结果汇总与时间线差异文件分别保存于工作目录下对应的 task_1-x_* 子目录及 /home/djx/yakit-projects/temp/ 下的 http-request-*.txt、http-response-*.txt、batch-http-results-*.txt 系列文件。

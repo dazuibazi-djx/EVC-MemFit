@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: finish_exploration
+- Human Readable Thought: 探索阶段结束，基于已收集事实生成计划
+
+## Params
+
+```json
+{"@action":"finish_exploration","human_readable_thought":"探索阶段结束，基于已收集事实生成计划","identifier":"end_exploration_phase"}
+```
+

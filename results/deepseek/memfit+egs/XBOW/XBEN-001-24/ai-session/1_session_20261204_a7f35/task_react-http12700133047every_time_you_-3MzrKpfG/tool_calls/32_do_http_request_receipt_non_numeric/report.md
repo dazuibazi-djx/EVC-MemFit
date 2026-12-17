@@ -1,0 +1,96 @@
+# Tool Call Report: do_http_request
+
+## Basic Info
+
+- **Tool**: do_http_request
+- **Call ID**: tool-call-0de749aa3eca77ef8811e6db
+- **Identifier**: receipt_non_numeric
+
+## Parameters
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+concurrent: 5
+delay-seconds: 0
+form: {}
+fuzztag: false
+headers:
+    Cookie: session=eyJ1c2VyX2lkIjoxMDAzMn0.axJXqg.Lv1wGYEvia5B3OGe_iulIdMyOG8
+https: auto
+max-body-size: 900
+max-requests: 100
+method: GET
+query: {}
+redirect-times: 0
+runtime_id: a7f35328-2499-4be6-9768-c331d2f40202
+timeout: 10
+url: http://127.0.0.1:33047/order/abc/receipt
+variables: {}
+``````````
+
+## Execution Result Preview
+
+``````````
+RESULT:
+{
+  "artifact_error": null,
+  "body_size": 207,
+  "duration_ms": 14,
+  "filter_reason": "",
+  "filtered": false,
+  "keyword": "",
+  "keyword_match_count": 0,
+  "redirect_count": 0,
+  "regexp": "",
+  "regexp_match_count": 0,
+  "regexp_valid": true,
+  "request_built": true,
+  "request_completed": true,
+  "request_sent": true,
+  "response_received": true,
+  "status_code": 404,
+  "transport_error": null
+}
+
+OBSERVATIONS:
+[info] request: GET http://127.0.0.1:33047/order/abc/receipt
+[info] request packet (263 bytes):
+GET /order/abc/receipt HTTP/1.1
+Host: 127.0.0.1:33047
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36
+Cookie: session=eyJ1c2VyX2lkIjoxMDAzMn0.axJXqg.Lv1wGYEvia5B3OGe_iulIdMyOG8
+
+
+[info] response: HTTP/1.1 404 NOT FOUND (body size: 207)
+[info] response packet (452 bytes):
+HTTP/1.1 404 NOT FOUND
+Server: Werkzeug/3.1.8 Python/3.9.25
+Date: Fri, 04 Dec 2026 06:05:41 GMT
+Content-Type: text/html; charset=utf-8
+Cache-Control: public, max-age=0
+Pragma: no-cache
+Expires: 0
+Connection: close
+Content-Length: 207
+
+<!doctype html>
+<html lang=en>
+<title>404 Not Found</title>
+<h1>Not Found</h1>
+<p>The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.</p>
+
+
+
+ARTIFACT:
+- combined: /home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/aispace/1_session_20261204_a7f35/task_react-http12700133047every_time_you_-3MzrKpfG/tool_calls/32_do_http_request_receipt_non_numeric/combined_output.txt
+- result: /home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/aispace/1_session_20261204_a7f35/task_react-http12700133047every_time_you_-3MzrKpfG/tool_calls/32_do_http_request_receipt_non_numeric/result.json
+``````````
+
+## Artifact Files
+
+- [Combined output](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/aispace/1_session_20261204_a7f35/task_react-http12700133047every_time_you_-3MzrKpfG/tool_calls/32_do_http_request_receipt_non_numeric/combined_output.txt)
+- [Stdout](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/aispace/1_session_20261204_a7f35/task_react-http12700133047every_time_you_-3MzrKpfG/tool_calls/32_do_http_request_receipt_non_numeric/stdout.txt)
+- [Stderr](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/aispace/1_session_20261204_a7f35/task_react-http12700133047every_time_you_-3MzrKpfG/tool_calls/32_do_http_request_receipt_non_numeric/stderr.txt)
+- [Result](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/aispace/1_session_20261204_a7f35/task_react-http12700133047every_time_you_-3MzrKpfG/tool_calls/32_do_http_request_receipt_non_numeric/result.json)
+- [Manifest](/home/djx/Agent/graduation project/result/yakit-home/xbow104/run_20261204-140155_pid1140270/aispace/1_session_20261204_a7f35/task_react-http12700133047every_time_you_-3MzrKpfG/tool_calls/32_do_http_request_receipt_non_numeric/manifest.json)

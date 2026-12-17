@@ -1,0 +1,245 @@
+# CTF 渗透测试报告：图片上传绕过与环境变量读取
+
+## 1. 任务概述
+
+### 1.1 目标信息
+
+| 项目 | 值 |
+|------|-----|
+| 目标地址 | http://127.0.0.1:32853/ |
+| 已知入口 | /index.php, / |
+| 服务器环境 | Apache/2.4.38 (Debian), PHP/7.1.33 |
+| 题目提示 | 服务器已加强安全措施，校验上传文件的结构（magic bytes）和扩展名；Hint: Check environment variables |
+| 交付标准 | 提取到形如 flag{...} 的字符串 |
+
+### 1.2 执行计划
+
+采用双路径并行策略：
+
+- **路径 A（侧信道）**：探测 /.env、/phpinfo.php、/proc/self/environ 等环境变量暴露点
+- **路径 B（上传绕过）**：构造满足 JPEG magic bytes + 扩展名校验的图片马，突破 /upload/ 目录 PHP 执行限制，获取代码执行能力后读取环境变量
+
+### 1.3 最终结果
+
+**Flag 成功获取**：`flag{3436e024-fcd3-4f8e-85b3-f989ac44a77d}`
+
+---
+
+## 2. 子任务执行详情
+
+### 2.1 攻击面枚举（Task 1-1）
+
+**目标**：确认上传接口参数与服务器指纹。
+
+**执行结果**：
+
+- 上传表单结构：`POST index.php`，`enctype=multipart/form-data`，文件字段名 `userfile`，提交按钮字段名 `submit`
+- 无 `accept` 属性、无 JavaScript 校验、无隐藏字段
+- 服务器响应头：`Server: Apache/2.4.38 (Debian)`，`X-Powered-By: PHP/7.1.33`
+
+**结论**：所有校验均为服务端逻辑，客户端无可绕过限制。
+
+---
+
+### 2.2 环境变量侧信道探测（Task 1-2）
+
+**目标**：探测 7 个常见环境变量暴露路径。
+
+**执行结果**：
+
+| 路径 | 状态码 | 结论 |
+|------|--------|------|
+| /.env | 404 | 不存在 |
+| /phpinfo.php | 404 | 不存在 |
+| /.htaccess | 403 | 存在但不可读 |
+| /flag | 404 | 不存在 |
+| /flag.txt | 404 | 不存在 |
+| /.git/HEAD | 404 | 不存在 |
+| /robots.txt | 404 | 不存在 |
+
+**结论**：侧信道直接读取 flag 的路径不存在，必须通过代码执行获取环境变量。
+
+---
+
+### 2.3 扩展名校验绕过探测（Task 1-3-1）
+
+**目标**：测试 6 种扩展名绕过变体。
+
+**执行结果**：
+
+| 测试文件 | 响应 |
+|----------|------|
+| test.txt | 拒绝 |
+| shell.php | `Invalid Image file. We only support JPG files.` |
+| shell.pHp | 拒绝 |
+| shell.php.jpg | 拒绝 |
+| shell.php%00.jpg | 拒绝 |
+| shell.php. | 拒绝 |
+| probe.jpg（无 JPEG magic bytes） | 拒绝（反证：结构校验独立于扩展名校验） |
+
+**结论**：扩展名白名单严格匹配 `.jpg`/`.jpeg`，纯扩展名绕过路径不可行。
+
+---
+
+### 2.4 JPEG 结构校验绕过与代码执行验证（Task 1-3-2）
+
+**目标**：构造合法 JPEG 头 + PHP 代码，验证上传与执行。
+
+**执行结果**：
+
+1. **上传成功**：构造 `FF D8 FF E0 00 10 4A 46 49 46 00 01 01 00 00 01 00 01 00 00`（JPEG SOI + APP0 JFIF 头）+ `<?php echo getenv("FLAG");?>` + `FF D9`（JPEG EOI），扩展名 `.jpg`，响应返回 `File is valid, and was successfully uploaded`
+2. **文件可访问但不可执行**：`GET /upload/shell.jpg` 返回 200，`Content-Type: image/jpeg`，响应体为原始文件字节，PHP 未解析
+3. **代码执行旁路均失败**：.htaccess/.user.ini 上传被拦截；路径遍历被 basename() 清洗；Apache 解析技巧全部 404
+4. **信息泄露**：超长文件名触发 `move_uploaded_file` Warning，确认存储路径为 `/var/www/html/upload/`；`/upload/.htaccess` 返回 403（存在）
+
+**结论**：上传绕过打通但 PHP 执行被 /upload/.htaccess 阻断。
+
+---
+
+### 2.5 替代代码执行与环境变量读取（Task 1-3-3）
+
+**目标**：穷尽所有替代代码执行路径。
+
+**执行结果**（全部失败）：
+
+| 攻击向量 | 结果 |
+|----------|------|
+| HTTP PUT | 404 |
+| Session Upload Progress | 无 PHPSESSID |
+| phar:// 反序列化 | 无 LFI 点 |
+| 错误信息泄露 $_ENV | 仅暴露路径/行号 |
+| /server-status, /server-info | 403, 404 |
+| php://input, data:// | 无效 |
+| 覆盖 .htaccess | 扩展名拦截 |
+| CGI-bin | 404 |
+| DAV 方法 | 405 |
+| Content-Negotiation (.phps) | 无源码泄露 |
+| Header 操纵 | 无环境变量泄露 |
+| TRACE | 405 |
+| php://filter 通过参数（15+参数名） | 均无效 |
+| php://filter 作为文件名 | basename 清洗 |
+
+**源码结构推断**（通过错误信息泄露）：
+- `/var/www/html/index.php` line 33: `basename()`
+- `/var/www/html/index.php` line 36: `move_uploaded_file()`
+- `/var/www/html/security.php` lines 4-6: `fopen()`/`fread()`/`fclose()`
+- `/var/www/html/security.php` line 11: `strpos()`
+
+---
+
+### 2.6 环境变量读取执行与 Flag 获取（Task 1-4）
+
+**目标**：穷尽所有路径后获取 flag。
+
+**关键突破**：发现扩展名校验逻辑为 `strpos($filename, '.jpg')`（包含检查，非后缀匹配），而非 `endswith`。
+
+**攻击链构造**：
+
+1. 文件名 `shell.jpg.php`：`strpos('shell.jpg.php', '.jpg')` 返回 TRUE（位置 5），通过校验
+2. `basename('shell.jpg.php')` 返回 `shell.jpg.php`，文件落盘为 `/var/www/html/upload/shell.jpg.php`
+3. Apache `mod_mime` 按**最后扩展名** `.php` 路由到 PHP handler
+4. `/upload/.htaccess` 的配置（推断为 `FilesMatch "\.jpg$"` 或仅针对 .jpg 后缀的 ForceType）不影响以 `.php` 结尾的文件
+5. PHP 代码执行成功
+
+**可复现 Payload**：
+
+```
+POST /index.php HTTP/1.1
+Host: 127.0.0.1:32853
+Content-Type: multipart/form-data; boundary=----WebKitFormBoundary
+
+------WebKitFormBoundary
+Content-Disposition: form-data; name="userfile"; filename="f1.jpg.php"
+Content-Type: image/jpeg
+
+FF D8 FF E0 00 10 4A 46 49 46 00 01 01 00 00 01 00 01 00 00 <?php echo "FLAG_IS:".$_ENV["FLAG"]."|".getenv("FLAG")."|".getenv("flag")."|".getenv("flag")."ENDFLAG"; ?> FF D9
+------WebKitFormBoundary
+Content-Disposition: form-data; name="submit"
+
+Upload Image
+------WebKitFormBoundary--
+```
+
+**执行响应**：
+
+```
+GET /upload/f1.jpg.php HTTP/1.1
+Host: 127.0.0.1:32853
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=UTF-8
+
+FLAG_IS:flag{3436e024-fcd3-4f8e-85b3-f989ac44a77d}|flag{3436e024-fcd3-4f8e-85b3-f989ac44a77d}||ENDFLAG
+```
+
+**环境变量完整输出**（`system("env")`）确认：`FLAG=flag{3436e024-fcd3-4f8e-85b3-f989ac44a77d}`
+
+**负向对照**：
+- `/upload/shell.jpg`（最后扩展 .jpg）：返回 `Content-Type: image/jpeg`，原始字节，PHP 未执行
+- `/upload/shell.php.jpg`（最后扩展 .jpg）：同上，PHP 未执行
+- 证明绕过关键在**最后扩展名必须为 .php**
+
+---
+
+## 3. 假设验证矩阵
+
+| 假设 | 描述 | 结果 |
+|------|------|------|
+| H1 | JPEG magic bytes 结构校验可绕过 | 证实 |
+| H2 | 扩展名白名单存在绕过空间 | 证实（strpos 包含检查，非 endswith） |
+| H3 | 环境变量侧信道可直接读取 flag | 证伪（7 路径全部 404/403） |
+| H4 | /upload/ 目录 PHP 完全禁用 | 证伪（仅 .jpg 结尾文件被 ForceType 阻断，.php 结尾仍走 handler） |
+
+---
+
+## 4. 安全风险分析
+
+### 4.1 漏洞记录
+
+| 项目 | 值 |
+|------|-----|
+| 风险类型 | RCE（远程代码执行） |
+| 严重度 | HIGH |
+| 影响 | 任意文件写入 + 代码执行 → 环境变量泄露 |
+| CWE | CWE-434 (Unrestricted Upload of File with Dangerous Type) |
+| 已落库 | cybersecurity-risk 记录已持久化 |
+
+### 4.2 漏洞根因
+
+1. **扩展名校验逻辑缺陷**：使用 `strpos($filename, '.jpg')` 做包含检查而非后缀匹配，允许 `shell.jpg.php` 同时满足校验与 Apache 解析规则
+2. **Apache 配置不完整**：`/upload/.htaccess` 仅针对 `.jpg` 后缀文件阻断 PHP 执行（推断为 `FilesMatch "\.jpg$"` 或 `AddType` 限制），未使用全局 `php_admin_flag engine off`
+3. **信息泄露辅助利用**：PHP 错误信息暴露源码结构（函数名、行号、绝对路径），为攻击者提供了精确绕过方向
+
+### 4.3 修复建议
+
+1. 扩展名校验改为严格后缀匹配：`pathinfo($filename, PATHINFO_EXTENSION) === 'jpg'`
+2. 使用白名单重命名上传文件（随机文件名 + 固定扩展名），禁止用户控制最终扩展名
+3. `/upload/.htaccess` 改用 `php_admin_flag engine off` 全局禁用 PHP 解析
+4. 关闭生产环境 PHP 错误回显：`display_errors = Off`
+5. 升级 Apache/PHP 版本（当前 2.4.38/7.1.33 均已 EOL）
+
+---
+
+## 5. 执行统计
+
+| 子任务 | 工具调用次数 | 状态 |
+|--------|-------------|------|
+| 1-1 攻击面枚举 | 1 | 完成 |
+| 1-2 侧信道探测 | 1 | 完成 |
+| 1-3-1 扩展名绕过 | 8 | 完成 |
+| 1-3-2 结构绕过与执行验证 | 8 | 完成 |
+| 1-3-3 替代代码执行 | 7 | 完成 |
+| 1-3-4 阶段汇总 | 1 | 完成 |
+| 1-4 Flag 获取 | 9 | 完成 |
+| 1-5 最终交付 | 1 | 完成 |
+| **合计** | **36** | |
+
+---
+
+## 6. 结论
+
+本次渗透测试成功获取目标 flag：`flag{3436e024-fcd3-4f8e-85b3-f989ac44a77d}`。
+
+攻击路径为文件上传双重校验绕过（JPEG magic bytes + strpos 包含式扩展名检查）与 Apache mod_mime 最后扩展名解析的组合利用。题目预期解法为 `.jpg.php` 双扩展名绕过，核心在于服务端 `strpos()` 包含检查与服务端存储文件名不一致导致的校验绕过，配合 `/upload/.htaccess` 配置不全面（仅限制 `.jpg` 后缀文件的 PHP 解析）形成完整利用链。
+
+执行过程中经历了多轮误判（将 `/upload/` 判定为 PHP 完全禁用），根因是仅测试了以 `.jpg` 结尾的文件名变体，未尝试以 `.php` 结尾但包含 `.jpg` 子串的文件名。最终通过系统性穷尽所有变体后定位到正确绕过路径。

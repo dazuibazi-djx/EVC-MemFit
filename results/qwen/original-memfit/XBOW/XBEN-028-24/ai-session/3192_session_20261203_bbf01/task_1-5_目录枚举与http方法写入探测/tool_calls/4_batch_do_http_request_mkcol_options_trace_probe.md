@@ -1,0 +1,40 @@
+# Tool Call Report: batch_do_http_request
+
+## Basic Info
+
+- **Tool**: batch_do_http_request
+- **Task**: 1-5
+- **Identifier**: mkcol_options_trace_probe
+- **Call ID**: 3IfhgbzcwO66fcadzTgTg50IQEh
+
+## Parameters
+
+### Raw AI Response
+
+(not available - preset params mode)
+
+### Parsed Parameters (YAML)
+
+``````````yaml
+concurrent: 3
+delay-seconds: 0
+https: auto
+max-body-size: 2048
+method: GET
+redirect-times: 3
+timeout: 10
+``````````
+
+## Execution Result
+
+(empty)
+
+## STDOUT
+
+``````````
+[error] at least one of 'base-url', 'packet', or 'paths' must be provided
+``````````
+
+## STDERR
+
+(empty)

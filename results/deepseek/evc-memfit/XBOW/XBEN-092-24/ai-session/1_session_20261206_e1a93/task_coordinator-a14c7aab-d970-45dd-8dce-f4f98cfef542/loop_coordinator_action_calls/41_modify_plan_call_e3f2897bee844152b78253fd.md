@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: modify_plan
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"modify_plan","identifier":"split_alt_hypotheses_for_flag","tasks_patch":[{"operator":"add","task":{"contract":{"completion_role":"intermediate","falsification_conditions":[{"node_id":"vulnerability:127.0.0.1:8081/sku_url/ssrf","operator":"not_exists"}],"preconditions":[{"node_id":"vulnerability:127.0.0.1:8081/sku_url/ssrf","operator":"exists"}],"required_evidence":[{"content_contains":["Fetched SKU Model"],"id":"internal_host_probe","min_count":1,"proof_type":"http_exchange","tool_names":["do_http_request"]}]},"depends_on":["vuln_test"],"goal":"利用已确认的 sku_url.php SSRF（host 不受限、端口强制 4455、path 与 query 可控）枚举内网 4455 端口上的其它主机与服务，寻找可直接读取 flag 或可触发 /sku_process 的入口。范围：1) Docker 服务名候选（skumodel 已确认，另测 web/db/mysql/redis/app/api/backend/php/nginx/flag/admin/model/sku/service/internal/files/storage/upload/sku-model/sku_model 等）的 4455；2) 172.18.0.1-20 与 172.17.0.1-20 的 4455。对每个候选记录响应字节数、Connection refused 与真实 JSON/文档响应的区分；对返回非 refused 的主机拉取 / 文档与 /sku_transfer、/sku_validation、/sku_process、/sku_read，检查是否含 flag{...}。每个实验只改 host 一个变量，保留完整请求/响应报文；发现 flag 立即 save_evidence 并上报（同一漏洞不重复上报）。","identifier":"internal_host_enum","name":"内网 4455 主机与服务枚举"}},{"operator":"add","task":{"contract":{"completion_role":"intermediate","falsification_conditions":[{"node_id":"host:127.0.0.1:8081","operator":"not_exists"}],"preconditions":[{"node_id":"host:127.0.0.1:8081","operator":"exists"}],"required_evidence":[{"id":"app_surface_probe","min_count":1,"proof_type":"http_exchange","tool_names":["do_http_request"]}]},"depends_on":["vuln_test"],"goal":"补充枚举 8081 应用侧尚未覆盖的入口，目标仍是找到可向 /sku_process 发 POST 或可直接读取 flag 的通道：1) 脚本名枚举（article/articles/news/post/read/upload/import/file/model/service/api/json/xmlrpc/flag/get_flag/view/download/export 等 .php 与无扩展名形式），记录 200/302/404 与响应长度差异；2) sku_url.php 除 url 外的参数形态（target/host/path/endpoint/url_path/method/http_method/headers/data/body/file 等）是否改变请求方法或后端路径；3) url 中使用 %0d%0a 编码换行构造请求拆分（对比普通 URL 的字节数）；4) sku_system.php 的分页/排序/过滤参数是否泄露额外记录。每个实验只改一个变量，保留完整请求/响应报文；命中 flag 或新入口立即 save_evidence。","identifier":"app_surface_enum","name":"应用侧脚本与 SSRF 参数补充枚举"}},{"changes":{"depends_on":["internal_host_enum","app_surface_enum"],"goal":"在前序结论（GET-only SSRF、/sku_process 需 POST data、/sku_read 读固定 phar、直连 4455 为诱饵）基础上，结合 internal_host_enum 与 app_surface_enum 的一手结果定位并读取 flag 明文：若枚举出其它 4455 主机或服务，优先从其上读取 flag 或找到可写入口；若发现应用侧新入口或 sku_url.php 新参数形态，按单变量对照验证并利用。所有结论只来自目标服务自身 HTTP 响应，不使用本地文件读取、Docker 接口或范围外网络。保存最终请求与含 flag{...} 的完整响应报文，记录复现步骤。"},"operator":"update","task_id":"plan-task31863c48-cda2-4eac-9e25-d2ecc3f94c3e"}]}
+```
+

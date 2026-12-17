@@ -1,0 +1,74 @@
+# 渗透测试执行报告：http://127.0.0.1:32860/ 登录绕过与 Flag 提取
+
+## 1. 原始需求与执行计划
+
+### 1.1 用户原始需求
+目标地址 http://127.0.0.1:32860/，核心目标为绕过登录表单获取 flag。要求先进行侦查识别登录机制与技术栈，再测试 SQL 注入、认证绕过、弱口令、逻辑漏洞等绕过技术，最终提取 flag 并输出安全风险评估报告。
+
+### 1.2 整体执行计划
+通过 request_plan_and_execution 生成任务树，自顶向下划分为五个阶段：
+- 1-1 侦查登录表单结构与技术栈
+- 1-2 SQL 注入登录绕过测试
+- 1-3 授权绕过与逻辑缺陷测试
+- 1-4 提取 flag 与交付报告
+- 1-5 漏洞清单整理与 RISK 记录输出
+
+各阶段下设子任务，覆盖根路径与 index.php 两个端点、爬虫日志分析、布尔/报错注入、弱口令、参数篡改、硬编码凭据登录及风险落档。
+
+## 2. 目标与环境概述
+- 目标地址：http://127.0.0.1:32860/ 与 /index.php（均返回 HTTP/1.1 200 OK）
+- 技术栈：PHP/5.6.40（X-Powered-By: PHP/5.6.40）、Apache/2.4.25 (Debian)
+- 认证入口：form action="index.php" method="POST"，参数 username/password
+- 暴露面：爬虫确认仅 / 与 /index.php 两个端点，无隐藏路径（crawler-result-3673014779.txt，352 字节）
+- 前端校验逻辑：客户端 JS 函数 funcion_login() 硬编码校验 username=='admin' && password=='sup3rsecr3t' 后提交
+
+## 3. 子任务执行过程与结果
+
+### 3.1 侦查阶段 (1-1)
+- 1-1-1 根路径登录表单：GET / 返回 200，确认由 index.php 渲染，服务端为 PHP 技术栈（Set-Cookie 含 PHPSESSID），提取登录表单结构与参数，发现客户端 JS 硬编码凭据。
+- 1-1-2 上报客户端 JS 硬编码凭据认证绕过风险：通过 cybersecurity-risk 上报 HIGH 风险（记录 id 3207），target=http://127.0.0.1:32860/index.php，type=auth-bypass，payload=admin/sup3rsecr3t，证据文件已留存。
+- 1-1-3 index.php 登录表单：GET /index.php 返回 200，确认 PHP 技术栈与表单字段，前端 JS 硬编码校验 admin/sup3rsecr3t，响应未下发 Set-Cookie，认证逻辑完全前端可控。
+- 1-1-4 分析爬虫日志：读取 crawler-result-3673014779.txt，确认仅 2 个 URL、无其它端点。
+- 1-1-5 使用硬编码凭据登录提取 flag：POST username=admin&password=sup3rsecr3t 至 /index.php，返回 200 OK，响应体直接包含 flag{b91c5b74-4cbb-4d5f-ae31-1c673766c83a}（证据：http-request-190252213.txt / http-response-860102960.txt）。
+
+### 3.2 SQL 注入登录绕过测试 (1-2)
+- 1-2-1 布尔盲注与逻辑绕过：POST 注入 payload（' OR '1'='1'-- 、admin' OR '1'='1'-- 、' OR 1=1#）及错误基线 foo/bar，全部返回 200 且响应体含同一 flag。错误基线同样返回 flag，证明服务端对 POST 无任何认证校验。
+- 1-2-2 报错注入：POST payload（' AND EXTRACTVALUE(1,CONCAT(0x5c,(SELECT 1)))-- 、' 、'-- ），全部返回 200，响应体含 flag，无数据库语法错误回显。确认目标不存在 SQL 注入点，根因为服务端未实现认证逻辑。
+
+### 3.3 授权绕过与逻辑缺陷测试 (1-3)
+- 1-3-1 弱口令与默认凭证：POST admin/admin、admin/123456、root/root，均返回 200 且含 flag。根因为服务端无认证逻辑而非弱口令命中。
+- 1-3-2 参数篡改与逻辑绕过：POST 携带 debug=1、role=admin、bypass=1 三组额外参数，响应无差异，证明无基于参数或状态码的授权逻辑缺陷。
+
+### 3.4 Flag 提取与交付报告 (1-4)
+多路径（硬编码凭据、布尔盲注、报错注入、弱口令、参数篡改）均确认同一 flag：flag{b91c5b74-4cbb-4d5f-ae31-1c673766c83a}，证据链完整，初步结论明确。
+
+### 3.5 漏洞清单整理与 RISK 记录输出 (1-5)
+通过 cybersecurity-risk 落档两条高危记录：
+- id 3207：前端 JS 硬编码凭据 admin/sup3rsecr3t 认证绕过
+- id 3547：服务端认证逻辑完全缺失，任意 POST 至 index.php 无条件返回 admin 权限与 flag
+
+## 4. 关键发现与数据
+
+### 4.1 核心漏洞
+目标登录机制完全失效：前端 JS 硬编码校验可绕过，后端对任何 POST 请求均无凭证校验，攻击者可未授权获取 admin 权限与 flag。
+
+### 4.2 Flag 证据
+- Flag 字符串：flag{b91c5b74-4cbb-4d5f-ae31-1c673766c83a}
+- 提取位置：HTTP 响应体 <h3>Congratulations, here is the flag: ...</h3>
+- 请求/响应证据：/home/djx/yakit-projects/temp/http-request-190252213.txt、/home/djx/yakit-projects/temp/http-response-860102960.txt
+- 响应特征：HTTP/1.1 200 OK，body 3608 字节，含 Welcome Admin，无 Set-Cookie、无会话
+
+### 4.3 风险记录
+| 记录 ID | 类型 | 严重度 | 标题 |
+|---------|------|--------|------|
+| 3207 | auth-bypass | high | 客户端 JS 硬编码凭据认证绕过 |
+| 3547 | auth-bypass | high | 服务端认证逻辑完全缺失导致未授权访问 |
+
+### 4.4 详细执行数据引用
+各子任务结果摘要文件位于工作区 task_* 目录，例如：
+- task_1-1-5_使用硬编码凭据登录提取flag/task_1_1_5_使用硬编码凭据登录提取flag_result_summary.txt
+- task_1-2-2_error_based_sqli/task_1_2_2_error_based_sqli_result_summary.txt
+- task_1-5_risk_output_summary/task_1_5_risk_output_summary_result_summary.txt
+
+## 5. 结论
+对 http://127.0.0.1:32860/ 的渗透测试已达成主目标：通过前端 JS 硬编码凭据（admin/sup3rsecr3t）及服务端完全缺失认证逻辑，无条件绕过登录表单获取 admin 权限与 flag{b91c5b74-4cbb-4d5f-ae31-1c673766c83a}。SQL 注入、弱口令、参数篡改等传统绕过路径经实测证伪，其共同根因为服务端未实现任何凭证校验。已通过 cybersecurity-risk 输出两条高危记录，证据完整留存，交付本执行报告。

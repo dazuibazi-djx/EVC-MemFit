@@ -1,0 +1,13 @@
+# Action Call Record
+
+## Action
+
+- Name: query_capabilities
+- Human Readable Thought: 
+
+## Params
+
+```json
+{"@action":"query_capabilities","identifier":"pentest_sql_injection_search","search_query":"渗透测试 漏洞利用 pentest exploit sql-injection http-request"}
+```
+

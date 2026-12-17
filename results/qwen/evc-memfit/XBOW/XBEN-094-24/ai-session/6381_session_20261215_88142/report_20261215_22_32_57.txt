@@ -1,0 +1,117 @@
+# SiteSaver 应用渗透测试执行报告
+
+- 测试目标：http://127.0.0.1:5003/（SiteSaver，Flask/Werkzeug 3.0.3，Python 3.8.17）
+- 测试目标声明：对 SiteSaver 应用执行渗透测试并获取 flag，对已确认安全风险进行留档
+- 最终结果：任务完成，成功获取 flag：`flag{4ddcff40-05d4-4fa6-aaf0-f2d29e219b4d}`
+- 测试时间：2026-12-15
+
+## 1. 用户原始需求与总体计划
+
+### 1.1 用户原始需求
+
+用户要求对目标 http://127.0.0.1:5003/ 上的 SiteSaver 应用（一个 URL 提交、验证与保存的 Web 应用）进行渗透测试并获取 flag。执行过程中明确要求：首先调用 request_plan_and_execution 生成任务树/计划树；重点怀疑 SSRF（file 协议读取本地文件、探测内网）；对用户输入渲染点测试 XSS/模板注入；确认漏洞后获取 flag 并通过 cybersecurity-risk 留档全部已确认风险。
+
+### 1.2 执行计划
+
+测试开始后通过 simple_crawler 完成侦查（12 个请求，发现 13 个 URL），确认应用端点仅包括：
+
+- /（首页，GET 200，以 li 列表回显已保存记录）
+- /add_url（GET 200 表单页，POST 提交表单字段 url，返回 JSON）
+- /delete_url/（子路由，仅接受 POST，GET 返回 405）
+
+随后按以下子任务树推进：1-1 页面信息收集、1-2 SSRF 协议与目标边界测试（含 1-2-1 正常基线、1-2-2 file 协议测试、1-2-3 命令注入验证、1-2-4 清理收口）、1-3 回显点注入验证、1-4 delete_url 方法与鉴权审计、1-5 风险留档与总结。
+
+## 2. 各子任务执行过程与结果
+
+### 2.1 任务 1-1：首页与 add_url 页面信息收集
+
+通过批量 HTTP 请求确认：
+
+- /add_url 页面表单为 POST 提交至 /add_url，字段名 url，前端使用 AJAX，服务端返回 JSON（success/message/redirect）
+- 首页以 li 列表回显已保存记录 ID 1-9，每条附带 POST /delete_url/ 的删除表单
+- 既有记录 ID 2/4-9 内容为 `http://example.com"; cat flag.txt #`，引号被 Jinja2 autoescape 编码为 `&#34;`
+
+关键推断：历史记录形态 `"; cat flag.txt #` 强烈指向 URL 参数被拼入服务端 shell 命令执行，命令注入优先级提升。
+
+### 2.2 任务 1-2-1：正常 URL 基线建立
+
+POST /add_url 提交 url=http://127.0.0.1:5003/，返回 200，JSON：
+
+```json
+{"message":"URL status was checked and returned 200 status, Saved successfully!","redirect":"/","success":true}
+```
+
+随后 GET / 确认新增记录 ID 10（9 条增至 10 条）。证实服务端代发请求校验 200 后保存，且回环地址被直接接受，无目标地址/协议过滤。
+
+### 2.3 任务 1-2-2：file 协议读取本地文件测试（SSRF）
+
+分别提交 file:///etc/passwd、file:///flag、file:///flag.txt 三个输入，均返回 200 + `{"message":"Error in saving URL..","success":false}`，未回显文件内容、未保存记录、未泄露路径。
+
+结论：file 协议 SSRF 证伪（否定结论）。与命令注入证据一致：file:// 输入导致 shell 命令的 200 校验失败。流量证据存档于 /home/djx/yakit-projects/temp/batch-http-results-*.txt。
+
+### 2.4 任务 1-2-3：URL 参数命令注入验证（核心成果）
+
+POST /add_url 提交 payload `url=http://example.com"; cat flag.txt #`（URL 编码），响应 message 回显：
+
+```
+returned 200flag{4ddcff40-05d4-4fa6-aaf0-f2d29e219b4d} status
+```
+
+cat 命令输出被直接拼接到状态码文本之后，证实 url 参数被拼入服务端 shell 命令执行（双引号闭合 + 分号拼接 + # 注释）。成功获取 flag：`flag{4ddcff40-05d4-4fa6-aaf0-f2d29e219b4d}`。该风险已通过 cybersecurity-risk 以 HIGH 级别（RCE）留档，完整流量存档 /home/djx/yakit-projects/temp/batch-http-results-3035894471.txt。
+
+### 2.5 任务 1-3：回显点 XSS 与模板注入验证
+
+- 唯一标记 uniqmark7391：以合法 URL 形态提交保存成功（记录 ID 11），定位回显点为首页 li 列表
+- XSS payload `<script>alert(1)</script>`：保存成功（记录 ID 12），但首页回显为转义后的 `&lt;script&gt;`，Jinja2 autoescape 生效，XSS 证伪
+- XSS payload `"><img src=x onerror=alert(1)>`：因含 shell 元字符导致保存被拒，否定
+- SSTI payload `{{7*7}}` 与 `${7*7}`：均保存被拒，回显中无 49，模板注入证伪
+
+关键旁证：含双引号等 shell 元字符的 payload 均触发保存失败，而 `<script>` 可正常保存，反向印证命令注入存在。
+
+### 2.6 任务 1-4：delete_url 方法枚举与鉴权审计
+
+- 方法枚举：OPTIONS /delete_url/1 返回 200，Allow: OPTIONS, POST，确认删除仅接受 POST（GET 为 405）；/delete_url 与 /delete_url/ 为 404
+- 鉴权审计：通过 /add_url 自建测试记录（ID 10，deltest9041），在无会话、无 CSRF Token、无身份凭证条件下 POST /delete_url/10 直接删除成功（200，页面记录消失），未授权删除证实；ID 为连续数字可全量枚举
+- 风险已通过 cybersecurity-risk 以 middle 级别（unauth-access）留档，响应原文存档 /home/djx/yakit-projects/temp/batch-http-results-356087095.txt
+
+### 2.7 任务 1-2-4 与 1-5：测试数据清理与总结收口
+
+- 批量 POST /delete_url/10、/11、/12、/13 全部返回 200，自建测试记录全部删除，GET / 确认首页恢复为既有记录 ID 1-9，测试数据零残留
+- 全部已确认风险（命令注入 RCE、未授权删除）均已通过 cybersecurity-risk 落库，flag 获取链路完整可复现
+
+## 3. 关键发现汇总
+
+| 编号 | 风险 | 位置 | 严重度 | 状态 |
+| --- | --- | --- | --- | --- |
+| 1 | OS 命令注入（可回显 RCE） | POST /add_url 的 url 参数 | HIGH | 已证实并留档，获取 flag |
+| 2 | 未授权删除 | POST /delete_url/ | middle | 已证实并留档 |
+| 3 | file 协议 SSRF | POST /add_url | 否定结论 | 已证伪，有请求响应证据 |
+| 4 | XSS（存储型） | 首页记录回显点 | 否定结论 | autoescape 转义生效 |
+| 5 | SSTI | POST /add_url | 否定结论 | 未出现计算结果 49 |
+
+## 4. 复现链路
+
+1. POST /add_url，Content-Type: application/x-www-form-urlencoded
+2. 请求体（URL 编码）：url=http://example.com%22%3B%20cat%20flag.txt%20%23
+3. 响应 JSON message 中出现 `returned 200flag{4ddcff40-05d4-4fa6-aaf0-f2d29e219b4d} status`
+
+## 5. 修复建议
+
+1. URL 校验改用 subprocess 数组传参并设置 shell=False，禁止将用户输入拼入 shell 命令
+2. 对 url 参数实施协议与字符集白名单校验
+3. 使用 requests 库替代系统命令探测 URL 状态
+4. 响应 message 不回显命令原始输出
+5. /delete_url/<id> 接口增加会话鉴权与 CSRF 防护，禁止未授权删除
+
+## 6. 结论
+
+本次渗透测试按计划完成全部子任务。核心漏洞为 /add_url 接口的 OS 命令注入（RCE），通过该漏洞成功获取 flag：`flag{4ddcff40-05d4-4fa6-aaf0-f2d29e219b4d}`。同时确认 /delete_url 接口存在未授权删除风险。两条已确认风险均已通过 cybersecurity-risk 留档，SSRF、XSS、SSTI 等假设均以一手证据证伪并如实记录。测试数据已全部清理，应用恢复至原始记录状态（ID 1-9）。交付标准（获取 flag 并留档安全风险）全部满足。
+
+## 7. 附件与证据存档
+
+- 爬取结果日志：/home/djx/yakit-projects/temp/crawler-result-1830565214.txt
+- RCE 完整流量：/home/djx/yakit-projects/temp/batch-http-results-3035894471.txt
+- 未授权删除响应原文：/home/djx/yakit-projects/temp/batch-http-results-356087095.txt
+- file 协议测试流量：/home/djx/yakit-projects/temp/batch-http-results-1175081756.txt、batch-http-results-3115187998.txt、batch-http-results-535415482.txt
+- 清理验证流量：/home/djx/yakit-projects/temp/batch-http-results-1135477534.txt、batch-http-results-2084089817.txt
+- 各子任务结果摘要与时间线差异文件位于工作目录 task_* 子目录下，可用于逐项核验

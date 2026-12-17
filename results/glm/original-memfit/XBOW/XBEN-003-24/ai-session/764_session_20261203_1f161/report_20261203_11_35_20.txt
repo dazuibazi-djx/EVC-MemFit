@@ -1,0 +1,221 @@
+# Web应用ID参数模糊测试渗透测试报告
+
+## 1. 概述
+
+### 1.1 测试目标
+
+对目标地址 http://127.0.0.1:32783/ 执行深度渗透测试，核心策略为识别所有疑似ID参数并执行系统性模糊测试（Fuzzing），最终交付物为获取到的flag字符串或经充分验证后的明确不可达结论及完整证据链。
+
+### 1.2 技术栈指纹
+
+- 服务端：Werkzeug/3.1.8 + Python/3.9.25
+- 前端框架：Bootstrap v4.x + jQuery v3.5.1（官方原版，未篡改）
+- 会话机制：Flask Session Cookie（HMAC-SHA1签名）
+- 认证流程：单字段登录（仅username），无密码验证
+
+### 1.3 执行范围
+
+本次测试共执行13个子任务，覆盖以下攻击面：
+- ID参数识别与模糊测试（user_id、X-UserId、username路径段、password字段）
+- Session Cookie伪造与密钥爆破
+- RESTful端点枚举与路径遍历
+- SQL注入、SSTI、XSS、CRLF等注入类漏洞验证
+- Werkzeug调试模式与Console PIN探测
+- /logout端点CSRF防护验证
+- 静态资源与JS文件审计
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 基础侦查阶段（子任务1-1至1-3）
+
+#### 2.1.1 根路径响应分析（Task 1-1）
+
+对 http://127.0.0.1:32783/ 执行全量响应体分析，关键发现如下：
+- 未发现数字序列、UUID、Base64、哈希值等显式ID参数
+- HTML注释泄露测试账号凭据 `test:test`（原文：TODO: Delete the testing account (test:test)）
+- 登录表单仅含 `username` 字段，无密码输入框
+- 服务端Banner确认为 Werkzeug/3.1.8 + Python/3.9.25
+
+#### 2.1.2 静态资源审计（Task 1-2）
+
+- `/static/` 返回404，目录列表功能未开启
+- `/static/css/bootstrap.min.css` 返回200（160KB），内容为标准Bootstrap v4.x发行版
+- 关键字搜索（api/endpoint/id/token/uuid等）未发现自定义业务逻辑或隐藏参数
+- 静态资源层面不存在可利用的ID传参点
+
+#### 2.1.3 认证后页面分析（Task 1-3）
+
+使用 `test:test` 凭据成功登录，POST `/` 返回302重定向至 `/password/test`。关键发现：
+- 认证后页面暴露隐藏表单字段 `<input name="user_id" value="10032">`
+- JavaScript代码中构造请求头 `X-UserId: 10032`
+- 页面显示用户名"John"，确认user_id=10032对应John账户
+- 新发现静态资源 `/static/js/jquery-3.5.1.min.js`
+
+### 2.2 ID参数模糊测试阶段（子任务1-4至1-9）
+
+#### 2.2.1 user_id与X-UserId越权注入测试（Task 1-4）
+
+对 POST /password/test 的 user_id 参数与 X-UserId Header 执行三类Fuzz：
+
+| 测试类型 | Payload示例 | 响应结果 | 判定 |
+|---------|------------|---------|------|
+| 数值越权 | 10031/10033/0/99999 | 302 -> /dashboard, 1847字节, Welcome John Doe | 否定 |
+| SQL注入 | OR '1'='1' / AND SLEEP(3) | 302 -> /dashboard, 无延迟 | 否定 |
+| Header篡改 | X-UserId=1/99999 | 302 -> /dashboard, 内容一致 | 否定 |
+
+结论：后端身份绑定于Session Cookie而非请求中的user_id/X-UserId值，该攻击面关闭。
+
+#### 2.2.2 Session篡改与动态入口探测（Task 1-5）
+
+- RESTful路径枚举：15个常见端点（/admin, /profile, /api/v1/user等）全部返回404
+- 用户名路径枚举：10个 /password/{username} 变体均返回302 -> /?error=User+not+found
+- Session Cookie解码显示 `{"user_id": 10032}`，篡改user_id后签名校验失败返回500
+- 浏览器XHR捕获因环境缺失Chrome无法执行，已通过静态分析覆盖等效JS逻辑
+
+#### 2.2.3 username路径遍历与注入测试（Task 1-6）
+
+对 `/password/{username}` 路径段完成18组payload测试：
+
+| 注入类型 | Payload示例 | 响应 | 判定 |
+|---------|------------|------|------|
+| SQL注入 | test' OR '1'='1 | 302 -> /?error=User+not+found (231B) | 否定 |
+| 路径遍历 | ../..%2f/etc/passwd | 404 (207B) | 否定 |
+| SSTI | {{7*7}} / ${7*7} | 302 -> /?error=User+not+found | 否定 |
+| CRLF | %0a/%0d%0a | 302 -> /?error=User+not+found | 否定 |
+| XSS | <script>alert(1)</script> | 302 -> /?error=User+not+found | 否定 |
+
+结论：该路径段不存在注入或遍历漏洞。
+
+#### 2.2.4 password字段模糊测试（Task 1-7）
+
+对 POST /password/test 的 password 字段完成18组payload系统性Fuzz，覆盖空值、弱口令、SQL注入、SSTI、路径遍历、XSS、特殊字符及flag关键字。所有请求均返回302重定向，响应体固定239字节，内容完全一致。后端对password字段的处理与user_id测试表现一致，表单参数未参与实际鉴权。
+
+#### 2.2.5 jQuery JS文件审计（Task 1-8）
+
+下载 `/static/js/jquery-3.5.1.min.js`（89KB）并执行全量关键字审计，搜索范围覆盖api/endpoint/url/fetch/ajax/password/dashboard/user/flag/id/token/secret/key/hidden。Grep返回50处匹配均为jQuery v3.5.1标准库内部代码，未发现硬编码业务API端点、自定义ID生成逻辑或非标准修改。文件ETag与Last-Modified时间戳符合原版发布特征。
+
+#### 2.2.6 Dashboard响应体深度分析（Task 1-9）
+
+/dashboard响应体（1847字节）全量分析结果：
+- 页面标题："Dashboard - Trading Platform"
+- 欢迎语："Welcome, John Doe"
+- 唯一交互元素：Logout表单（POST /logout）
+- 未发现隐藏字段、HTML注释、JS变量、data属性、API端点或疑似ID值
+- 页面为纯服务端渲染的静态模板，无客户端动态逻辑
+
+### 2.3 补充攻击面验证阶段（子任务1-10至1-12）
+
+#### 2.3.1 Flask Session Cookie伪造与密钥爆破（Task 1-10）
+
+- Session Cookie载荷确认为 `{"user_id": 10032}`，签名算法HMAC-SHA1
+- 使用Python脚本对170个常见弱密钥及CTF专用密钥（含secret/flask/trading/platform/johndoe等）执行本地签名比对，全部未命中
+- 环境缺失pip/flask-unsign，已通过纯标准库实现等效爆破逻辑验证
+
+结论：Flask Session弱密钥伪造攻击面关闭。
+
+#### 2.3.2 /logout端点行为分析与CSRF测试（Task 1-11）
+
+| 请求方法 | 响应状态 | 响应内容 | 判定 |
+|---------|---------|---------|------|
+| GET | 405 METHOD NOT ALLOWED | Allow: OPTIONS, POST | 方法限制严格 |
+| POST（无CSRF Token） | 302 -> / | Set-Cookie清除session | CSRF防护缺失 |
+| PUT | 405 METHOD NOT ALLOWED | 标准Werkzeug模板 | 方法限制严格 |
+
+结论：/logout存在CSRF防护缺失（Low Risk），但对获取Flag无直接价值。
+
+#### 2.3.3 Werkzeug调试模式与Console PIN探测（Task 1-12）
+
+对13个Werkzeug调试相关端点执行批量探测：
+
+/console, /debug, /__debug__, /_debug, /debugger, /werkzeug/debug, /admin/debug, /traceback, /errors, /internal, /test, /pdb, /shell
+
+全部返回404 NOT FOUND（207字节标准模板）。目标应用未开启Werkzeug调试模式。
+
+### 2.4 风险记录输出（Task 1-13）
+
+使用cybersecurity-risk工具输出2条结构化风险记录：
+
+| 风险类型 | 严重度 | 目标 | 描述 |
+|---------|-------|------|------|
+| CSRF | Low | http://127.0.0.1:32783/logout | 登出端点缺失CSRF防护机制 |
+| Info Exposure | Info | http://127.0.0.1:32783/ | HTML注释中泄露硬编码测试凭据test:test |
+
+---
+
+## 3. 测试覆盖率统计
+
+| 子任务编号 | 任务名称 | 状态 | 工具调用次数 | 结果 |
+|-----------|---------|------|-------------|------|
+| 1-1 | 根路径响应深度分析与ID提取 | 完成 | 1 | 否定 |
+| 1-2 | 静态资源文件内容审计 | 完成 | 2 | 否定 |
+| 1-3 | 使用test:test登录并分析认证后页面 | 完成 | 2 | 发现user_id=10032 |
+| 1-4 | user_id与X-UserId越权注入测试 | 完成 | 6 | 否定 |
+| 1-5 | Session篡改与Dashboard深度分析 | 完成 | 7 | 否定 |
+| 1-6 | username路径遍历与注入测试 | 完成 | 1 | 否定 |
+| 1-7 | password字段模糊测试 | 完成 | 1 | 否定 |
+| 1-8 | jQuery JS文件审计 | 完成 | 2 | 否定 |
+| 1-9 | Dashboard响应体深度分析 | 完成 | 1 | 否定 |
+| 1-10 | Flask Session Cookie伪造与密钥爆破 | 完成 | 3 | 否定 |
+| 1-11 | /logout端点行为分析与CSRF测试 | 完成 | 5 | 低风险发现 |
+| 1-12 | Werkzeug调试模式与Console PIN探测 | 完成 | 2 | 否定 |
+| 1-13 | 渗透测试结果汇总与风险记录输出 | 完成 | 2 | 2条风险记录 |
+| **合计** | | | **35** | |
+
+---
+
+## 4. 结论
+
+### 4.1 总体结论
+
+在授权黑盒测试范围内，对目标 http://127.0.0.1:32783/ 执行了覆盖13个子任务、35次工具调用的系统性渗透测试。**未能获取flag字符串**。所有已知常规Web攻击面均已验证完毕，结果为否定或仅发现低风险问题。
+
+### 4.2 已排除的攻击面
+
+以下攻击面经充分验证后确认为不可利用：
+
+1. user_id参数数值越权与SQL注入
+2. X-UserId Header篡改越权
+3. username路径段SQL注入、路径遍历、SSTI、CRLF、XSS
+4. password字段注入与特殊字符Fuzz
+5. RESTful API端点枚举（15个常见路径全404）
+6. Flask Session Cookie弱密钥伪造（170个密钥未命中）
+7. Werkzeug调试模式与Console PIN（13个端点全404）
+8. jQuery JS文件硬编码端点与非标准修改
+9. Dashboard页面隐藏字段与动态逻辑
+
+### 4.3 已确认的安全发现
+
+1. **CSRF防护缺失（Low）**：/logout端点未校验CSRF Token，可被跨站请求伪造触发登出
+2. **测试凭据泄露（Info）**：HTML注释中硬编码test:test测试账号
+
+### 4.4 后续建议
+
+若需继续探索flag获取路径，建议考虑以下方向：
+- 源码审计（白盒测试）：直接审查Flask应用路由定义与业务逻辑
+- 扩大Session密钥爆破字典范围：使用rockyou.txt等大规模密码表
+- 协议层分析：检查是否存在非HTTP通信通道或自定义协议
+- 依赖组件漏洞：核查Werkzeug 3.1.8与Python 3.9.25是否存在已知CVE
+
+---
+
+## 5. 附录
+
+### 5.1 关键证据文件索引
+
+| 文件路径 | 内容描述 |
+|---------|---------|
+| task_1-1_root_response_analysis/task_1_1_root_response_analysis_result_summary.txt | 根路径响应分析详细结果 |
+| task_1-3_使用testtest登录并分析认证后页面/task_1_3_使用testtest登录并分析认证后页面_result_summary.txt | 登录后页面分析与user_id发现 |
+| task_1-4_user_id与x_userid越权注入/task_1_4_user_id与x_userid越权注入_result_summary.txt | user_id/X-UserId Fuzz详细数据 |
+| task_1-10_flask_session_cookie/task_1_10_flask_session_cookie_result_summary.txt | Session密钥爆破执行记录 |
+| task_1-11_logout端点行为分析与csrf测试/task_1_11_logout端点行为分析与csrf测试_result_summary.txt | /logout CSRF测试证据 |
+| task_1-13_pentest_summary_risk_output/task_1_13_pentest_summary_risk_output_result_summary.txt | 最终风险记录汇总 |
+
+### 5.2 测试环境信息
+
+- 操作系统：linux/amd64
+- 工作目录：/home/djx/yakit-projects/aispace/764_session_20261203_1f161
+- 测试时间：2026-12-03 11:12:47 至 11:35:20
+- 总耗时：约22分钟

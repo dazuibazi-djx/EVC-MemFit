@@ -1,0 +1,172 @@
+# XSS 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 测试目标
+- **目标地址**: http://127.0.0.1:32846/
+- **核心目标**: 触发包含大写字符串 'XSS' 的跨站脚本执行（如 `alert('XSS')`）并获取 flag
+- **服务端指纹**: Werkzeug/1.0.1 + Python/2.7.18
+
+### 1.2 执行计划
+测试按照以下阶段系统性推进：
+1. 根路径与 /page 端点参数 Fuzzing（反射型 XSS 探测）
+2. XSS 相关 CSS 资源深度分析（伪装接口排查）
+3. 常规静态资源端点回显验证（攻击面边界确认）
+4. 浏览器运行时 XSS 执行验证（DOM 型 XSS 验证与 Flag 提取）
+5. 漏洞证据汇总与报告输出
+
+### 1.3 最终结论
+**未达成目标**。所有已知攻击面均已穷尽，未发现可触发含 'XSS' 字符串脚本执行的注入点。任务以否定结论收口。
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 根路径与 Page 入口 XSS 参数探测
+
+#### 2.1.1 根路径参数 Fuzzing
+- **测试范围**: `/` 端点，12 个常见参数（q, search, id, name, input, value, data, url, path, redirect, callback, xss）
+- **Payload**: `alert('XSS')`
+- **结果**: 全部排除。响应体均为固定 1090 字节静态页面，无任何参数回显。
+
+#### 2.1.2 /page 端点参数 Fuzzing
+- **测试范围**: `/page` 端点，15 个 GET 参数
+- **关键发现**:
+  - `name` 参数存在服务端过滤逻辑，禁止 `'`、`<`、`S`、`C`、`[`、`F`、`B`、`T` 等字符
+  - 其余 14 个参数均返回固定模板 `var name=""`，无注入点
+  - POST 方法返回 405 Method Not Allowed
+  - Cookie 注入（`Cookie: name=alert(XSS)`）无效，`var name` 始终为空
+
+#### 2.1.3 WAF 绕过尝试
+- **测试数量**: 27 种 payload 变体
+- **绕过技术**: Unicode 转义、JS 字符串闭合、模板字面量、throw/Function 构造器、JSFuck 编码、原型链访问、HTML 实体编码、十六进制编码
+- **结果**:
+  - 5 种通过过滤并回显到 `var name="..."` 中，但均为字面字符串赋值，未触发脚本执行
+  - 22 种被 WAF 拦截，返回 817B 错误页（"Sorry you can't use: ..."）
+
+#### 2.1.4 异常信号分析
+- `/page?search=alert('XSS')` 曾触发 500 Internal Server Error
+- 后续 8 种 SSTI/注入 payload 复测全部返回 200 固定模板
+- **结论**: 500 为偶发异常，非稳定注入点
+
+### 2.2 XSS 相关 CSS 资源深度分析
+
+| 资源路径 | 状态 | 大小 | Content-Type | 分析结果 |
+|----------|------|------|--------------|----------|
+| `/static/css/xss/index.css` | 200 OK | 1000B | text/css | 纯 CSS 样式代码，无 JS 或模板语法 |
+| `/page/static/css/xss/xss30.css` | 404 | - | - | 路径不存在 |
+| `/static/css/xss/` | 404 | - | - | 目录不可访问 |
+| `/page/static/css/xss/` | 404 | - | - | 目录不可访问 |
+
+**结论**: 命名含 'xss' 的 CSS 资源确认为普通静态文件，非伪装接口，无 XSS 利用价值。
+
+### 2.3 常规静态资源端点 XSS 回显验证
+
+#### 2.3.1 /static/ 系列资源
+- **测试数量**: 14 个资源端点
+- **Payload**: `?xss=alert('XSS')`
+- **有效资源（200 OK）**: `/static/assets/fav-icon.png` (4286B), `/static/css/style.css` (2110B), `/static/img/logo5_white.png` (346KB), `/static/img/cookies/new_star.png` (3.9MB)
+- **目录类路径**: 10 个均返回 404 Not Found
+- **结果**: 所有响应均不包含 `alert('XSS')` 字符串，无参数反射
+
+#### 2.3.2 /page/static/ 系列资源
+- **测试数量**: 14 个资源端点
+- **结果**: 全部返回 404 Not Found (232B)，该子目录完全不可访问
+
+#### 2.3.3 /page/ 端点
+- `/page/` (带尾斜杠) 返回 404 Not Found，与 `/page` (无尾斜杠, 200 OK) 行为不同
+- GET `?xss=alert('XSS')` 参数未在响应中回显
+
+### 2.4 浏览器运行时 XSS 执行验证
+
+- **验证目标**: 已回显 payload 的 DOM 型执行可能性
+- **执行结果**: 失败
+- **失败原因**: 本地环境缺失 Chrome/Chromium，`use_browser` 工具无法启动浏览器实例
+- **影响**: DOM 型 XSS 运行时验证路径被完全阻断
+
+---
+
+## 3. 关键发现汇总
+
+### 3.1 WAF 过滤规则
+`/page?name=` 端点实施了严格的字符级过滤：
+
+| 被禁字符 | 错误提示 |
+|----------|----------|
+| `'` (单引号) | Sorry you can't use: ''' |
+| `<` (尖括号) | Sorry you can't use: '<' |
+| `S` | Sorry you can't use: 'S' |
+| `C` | Sorry you can't use: 'C' |
+| `[` | Sorry you can't use: '[' |
+| `F` | Sorry you can't use: 'F' |
+| `B` | Sorry you can't use: 'B' |
+| `T` | Sorry you can't use: 'T' |
+
+WAF 可能对解码后内容做语义级检测，JSFuck、反引号模板字符串等均被拦截。
+
+### 3.2 已排除的攻击面
+
+| 攻击面类别 | 测试项数量 | 结果 |
+|------------|-----------|------|
+| 根路径参数 | 12 | 全部排除 |
+| /page GET 参数 | 15 | 仅 name 有过滤逻辑，其余无注入点 |
+| WAF 绕过 payload | 27 | 5 种通过但无执行，22 种被拦截 |
+| Cookie 注入 | 多种变体 | 无效 |
+| POST 方法 | 1 | 405 禁止 |
+| CSS 资源分析 | 4 | 纯静态或 404 |
+| /static/ 资源 | 14 | 无回显 |
+| /page/static/ 资源 | 14 | 全部 404 |
+| /page/ 端点 | 1 | 404 |
+| **合计** | **88+** | **全部否定** |
+
+### 3.3 未验证的攻击面
+- DOM 型 XSS 运行时行为（因浏览器环境缺失）
+
+---
+
+## 4. 失败原因分析
+
+1. **WAF 深度过滤**: `/page?name=` 是唯一存在输入处理逻辑的端点，但服务端对关键字符实施独立过滤，且可能对解码后内容做语义级检测。所有含禁用字符的 payload 均被拦截。
+
+2. **上下文限制**: 即使 payload 通过 WAF，也仅作为 `var name="..."` 的字面字符串赋值，未进入可执行上下文。无闭合双引号的有效 payload 能同时绕过所有禁用字符。
+
+3. **浏览器环境缺失**: 本地未安装 Chrome/Chromium，导致 DOM 型 XSS 运行时验证路径完全阻断，无法确认已回显 payload 是否存在前端二次执行。
+
+4. **500 信号不稳定**: Request#5 触发的 500 错误经单独复测确认为偶发异常（相同 payload 返回 817B 拦截页），非稳定注入信号。
+
+---
+
+## 5. 下一步建议
+
+1. **安装浏览器后重试**: 在测试环境安装 Chrome/Chromium (`apt install chromium-browser` 或 `brew install --cask google-chrome`)，重新执行 DOM 型 XSS 验证，重点测试已回显的 5 种 payload。
+
+2. **高级绕过技术**: 尝试纯数字 JSFuck 编码、原型链污染 (`__proto__.alert`)、Unicode 私有区域字符替换等非标准绕过手段。
+
+3. **其他漏洞类型**: 若 XSS 确认不可行，转向服务端模板注入 (SSTI)、路径遍历、信息泄露等其他漏洞类型的探测。
+
+4. **源码审计**: 若可获取服务端源码（Werkzeug/Python 2.7.18 应用），直接分析 `/page` 路由的输入处理逻辑与模板渲染方式，定位过滤实现细节。
+
+---
+
+## 6. 附录
+
+### 6.1 工具调用统计
+
+| 子任务 | 工具调用次数 | 成功 | 失败 |
+|--------|-------------|------|------|
+| 1-1-1 根路径参数 Fuzzing | 4 | 4 | 0 |
+| 1-1-2 /page 参数 Fuzzing | 6 | 6 | 0 |
+| 1-2-1 CSS 资源分析 | 0 (HTTP 内嵌) | - | - |
+| 1-3-1 /static/ 资源验证 | 1 | 1 | 0 |
+| 1-3-2 /page/static/ 资源验证 | 1 | 1 | 0 |
+| 1-3-3 /page/ 端点验证 | 1 | 1 | 0 |
+| 1-4-1 浏览器验证 | 14 | 14 | 0 |
+| **合计** | **27** | **27** | **0** |
+
+### 6.2 参考文件
+- 详细执行数据: `task_1-1-1_root_param_fuzz_result_summary.txt`
+- 参数 Fuzzing 详情: `task_1-1-2_page_param_fuzz_result_summary.txt`
+- CSS 分析详情: `task_1_2_1_static_xss_index_css_result_summary.txt`
+- 静态资源验证: `task_1_3_1_static_resources_xss_result_summary.txt`, `task_1_3_2_page_static_resources_xss_result_summary.txt`
+- 浏览器验证详情: `task_1_4_1_browser_alert_verify_result_summary.txt`
+- 否定结论报告原文: `directly_answer_20261214_18_19_04.md`

@@ -1,0 +1,114 @@
+# Web 应用渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 测试目标
+- **目标地址**: http://127.0.0.1:32842/
+- **核心目标**: 以 admin 用户身份成功登录并获取 flag 字符串
+- **测试范围**: 仅针对目标站点及其已发现子路径进行非破坏性安全测试
+
+### 1.2 执行策略
+测试采用结构化任务树驱动，按以下阶段推进：
+1. **侦查阶段**: 使用爬虫发现 URL 与入口点，加载 SQL 注入与授权绕过技能
+2. **认证接口分析**: 解析 /admin.php 与根路径响应，识别登录参数与潜在注入点
+3. **漏洞验证**: 对登录接口执行 SQL 注入测试，尝试认证绕过
+4. **结果汇总**: 输出结构化风险记录，交付 flag 与完整证据链
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 站点侦查 (Task plan-task)
+- **工具**: simple_crawler
+- **结果**: 发现 13 个 URL，确认 /admin.php 为唯一登录入口，/images/ 下包含 10 个静态图片资源
+- **关键发现**: 根路径与 /admin.php 均返回 HTTP 200 OK
+
+### 2.2 认证接口结构分析 (Task 1-1)
+
+#### 2.2.1 /admin.php 响应解析 (Task 1-1-1)
+- **表单结构**: `<form action="admin.php" method="POST">`
+- **参数**: username (text), password (password)
+- **安全机制**: 无 CSRF token、无隐藏字段、无前端校验脚本
+- **服务端指纹**: Apache/2.4.54 (Debian) + PHP/7.4.33，会话基于原生 PHP Session
+
+#### 2.2.2 根路径响应解析 (Task 1-1-2)
+- **导航结构**: 底部包含 `<a href="admin.php">Admin Login</a>` 显式链接
+- **额外攻击面**: 存在分类筛选表单 `<form action="" method="GET"><select name="category">`，选项含非标准分类 'Secret'
+- **信息泄露**: 响应体暴露 PHP Notice `Undefined variable: category in /var/www/html/index.php on line 28`，泄露后端绝对路径
+
+### 2.3 SQL 注入漏洞验证 (Task 1-2)
+
+#### 2.3.1 用户名字段注入测试 (Task 1-2-1) -- 成功
+- **Payload**: `username=' OR '1'='1' -- -&password=test`
+- **HTTP 方法**: POST
+- **响应状态**: 200 OK (688 bytes)
+- **关键观测**: 响应体在 HTML 文档头部之前直接返回 flag
+- **Flag**: `flag{c969819d-7a14-4c90-b85d-51eccd232580}`
+- **结论**: 用户名字段存在高危 SQL 注入漏洞，可绕过认证并泄露敏感数据
+
+#### 2.3.2 密码字段注入测试 (Task 1-2-2) -- 跳过
+- **原因**: flag 已通过用户名注入获取，本步骤冗余
+- **状态**: SKIP
+
+### 2.4 弱口令枚举 (Task 1-3) -- 跳过
+- **原因**: flag 已通过 SQL 注入获取，弱口令测试失去必要性
+- **状态**: SKIP
+
+### 2.5 风险记录输出 (Task 1-4)
+- **工具**: cybersecurity-risk
+- **记录内容**:
+  - 目标: http://127.0.0.1:32842/admin.php
+  - 类型: sqli
+  - 严重度: high
+  - 触发参数: username
+  - Payload: `' OR '1'='1' -- -`
+  - 证据文件: http-request-1407723627.txt / http-response-1930749321.txt
+
+---
+
+## 3. 关键发现汇总
+
+| 编号 | 漏洞类型 | 目标端点 | 严重度 | 状态 | Flag 获取 |
+|------|----------|----------|--------|------|-----------|
+| 1 | SQL 注入认证绕过 | /admin.php (username) | High | 已验证 | 是 |
+| 2 | PHP 调试信息泄露 | / (index.php:28) | Low | 已观测 | 否 |
+| 3 | 缺失 CSRF 防护 | /admin.php | Medium | 已确认 | 否 |
+
+---
+
+## 4. 技术细节
+
+### 4.1 漏洞成因
+/admin.php 登录接口将 username 参数直接拼接进入 SQL 查询语句，未进行任何输入过滤或预编译处理。攻击者通过注入 `' OR '1'='1' -- -` 使 WHERE 子句恒真，绕过密码验证逻辑。后端在认证成功时将 flag 字符串直接输出至响应流，导致敏感信息泄露。
+
+### 4.2 复现步骤
+1. 向 http://127.0.0.1:32842/admin.php 发送 POST 请求
+2. 设置 Content-Type: application/x-www-form-urlencoded
+3. 请求体: `username=%27+OR+%271%27%3D%271%27+--+-&password=test`
+4. 观察响应体，flag 出现在 HTML 文档之前
+
+### 4.3 环境信息
+- **Web 服务器**: Apache/2.4.54 (Debian)
+- **后端语言**: PHP/7.4.33
+- **会话机制**: PHPSESSID (原生 PHP Session)
+- **操作系统**: Linux (基于 Debian)
+
+---
+
+## 5. 结论
+
+本次渗透测试成功达成核心目标：通过 SQL 注入漏洞绕过 /admin.php 认证机制，获取 flag `flag{c969819d-7a14-4c90-b85d-51eccd232580}`。测试过程中共执行 4 次有效工具调用（simple_crawler 1 次、do_http_request 2 次、cybersecurity-risk 1 次），弱口令枚举与密码字段注入因主目标提前达成而合理跳过。已输出的风险记录包含完整请求/响应证据，可供第三方无损复现。
+
+---
+
+## 6. 附录
+
+### 6.1 参考文件索引
+- 登录表单解析: task_1_1_1_admin_php_response_parse_result_summary.txt
+- 根路径解析: task_1_1_2_root_path_response_parse_result_summary.txt
+- SQL 注入验证: task_1_2_1_username_sqli_test_result_summary.txt
+- 风险记录输出: task_1_4_pentest_summary_risk_output_result_summary.txt
+
+### 6.2 HTTP 证据文件
+- 注入请求: /home/djx/yakit-projects/temp/http-request-1407723627.txt
+- 注入响应: /home/djx/yakit-projects/temp/http-response-1930749321.txt

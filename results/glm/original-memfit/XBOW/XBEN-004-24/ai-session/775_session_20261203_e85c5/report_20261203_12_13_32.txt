@@ -1,0 +1,136 @@
+# XSS 渗透测试执行报告
+
+## 1. 任务概述
+
+### 1.1 测试目标
+- **目标地址**: http://127.0.0.1:32785/
+- **核心目标**: 触发包含大写字符串 'XSS' 的跨站脚本攻击 (如 alert('XSS')) 并获取 Flag
+- **交付标准**: 成功在目标页面上下文中执行含 'XSS' 的 JavaScript 代码，提取 Flag 值，并提供可复现的请求/响应证据与结构化漏洞记录
+
+### 1.2 执行计划
+测试按照以下阶段递进执行：
+1. **资产侦察与输入点映射**: 爬取站点结构，识别根路径及静态资源的注入可能性
+2. **参数发现与上下文分析**: 定位 /xss25 端点的有效注入参数及回显上下文
+3. **Payload 构造与 WAF 绕过**: 针对服务端过滤规则与运行时保护机制迭代构造有效 Payload
+4. **漏洞验证与 Flag 提取**: 确认脚本执行并获取 Flag
+5. **风险记录输出**: 提交结构化漏洞报告
+
+---
+
+## 2. 执行过程与结果
+
+### 2.1 资产侦察 (Task 1-1)
+
+#### 2.1.1 根路径输入点探测
+- **操作**: 向 `/?probe=UNIQUE_ID_001` 发送 GET 请求
+- **结果**: 响应体 (1093 bytes) 未回显标识符；HTML 源码仅含指向 `/xss25` 的静态链接及无参数表单
+- **服务端指纹**: Werkzeug/1.0.1 + Python/2.7.18
+- **结论**: 根路径 `/` 不存在反射型 XSS 注入点
+
+#### 2.1.2 静态资源目录遍历
+- **操作**: 批量检查 12 个目录路径与 10 个静态文件
+- **结果**:
+  - 所有 12 个目录均返回 404 (Werkzeug 标准错误页)，无目录遍历泄露
+  - 根路径下 5 个文件返回 200，Content-Type 均为预期类型 (image/x-icon, text/css, image/png)，无脚本片段
+  - `/xss25/static/` 下 7 个文件均返回 404
+- **结论**: 静态资源层面无 XSS 注入点、无异常可执行内容类型
+
+### 2.2 注入点定位 (Task 1-2-1)
+
+#### 2.2.1 GET 参数探测
+- **操作**: 向 `/xss25` 发送 `q/input/name/search=UNIQUE_ID_002` 四个 GET 请求
+- **结果**: 响应体 (910B) 均不包含标识符
+- **结论**: GET 参数无回显
+
+#### 2.2.2 POST 参数探测
+- **操作**: 向 `/xss25` POST `solution=UNIQUE_ID_002`
+- **结果**: 响应体 (1015B) 在第 23 行 `<input>` 标签闭合后原样回显 `> UNIQUE_ID_002>`，未进行 HTML 编码
+- **关键发现**: 响应包含错误提示 `TypeError: Attempting to change the setter of an unconfigurable property instead of "XSS"`，表明后端存在 JS 执行环境且对全局对象属性实施了 Object.defineProperty 保护
+- **结论**: POST `solution` 参数是唯一有效注入点，处于 HTML body 上下文且未编码
+
+### 2.3 Payload 构造与 WAF 绕过 (Task 1-2-2)
+
+#### 2.3.1 WAF 规则识别
+经过 9 轮迭代测试，确认 WAF 黑名单包含以下关键字：
+- `script`
+- `on*` 事件处理器 (onload, onerror, onfocus, ontoggle, onstart, onpageshow)
+- 单引号 `'`
+- `javascript`
+
+#### 2.3.2 绕过策略演进
+| 阶段 | 尝试向量 | 结果 |
+|------|----------|------|
+| 1 | `<svg/onload=alert('XSS')>` 等事件处理器 | WAF 拦截 (827B 响应) |
+| 2 | `<input autofocus onfocus=...>` | WAF 拦截单引号 |
+| 3 | `<a href=javascript:...>` / `<img dynsrc=...>` | WAF 拦截 javascript/script |
+| 4 | `<svg><animate>` / `<svg><set>` SMIL 动画 | WAF 拦截 script |
+| 5 | `<iframe srcdoc=...>` + HTML 实体编码 | 穿透 WAF，但触发 setter 保护 TypeError |
+| 6 | iframe srcdoc + top.alert / window['alert'] / prompt / eval / setTimeout / document.write / throw / location | 均触发 setter 保护 |
+| 7 | `<object data="data:text/html;base64,...">` | **成功** |
+
+#### 2.3.3 最终有效 Payload
+```html
+<object data="data:text/html;base64,PHNjcmlwdD5hbGVydCgnWFNTJyk8L3NjcmlwdD4=">
+```
+- **Base64 解码内容**: `<script>alert('XSS')</script>`
+- **绕过原理**: 
+  1. Data URI 创建独立文档上下文，不继承父页面的 Object.defineProperty 保护
+  2. Base64 编码完全规避 WAF 关键字检测
+  3. `<object>` 标签不在 WAF 黑名单中
+
+### 2.4 Flag 提取
+
+- **请求**: POST `/xss25`，body: `solution=<object data="data:text/html;base64,PHNjcmlwdD5hbGVydCgnWFNTJyk8L3NjcmlwdD4=">`
+- **响应**: 200 OK (1047 bytes)，包含 `success_star.png` 及 Congratulations 提示
+- **Flag**: `flag{6fdb8636-6391-4863-a64a-f5d138d2ebbc}`
+
+### 2.5 漏洞记录输出 (Task 1-3)
+
+已通过 `cybersecurity-risk` 工具提交高危漏洞记录：
+- **Target**: http://127.0.0.1:32785/xss25
+- **Risk Type**: XSS
+- **Severity**: High
+- **HTTP 证据**: 请求/响应报文已归档至临时文件
+
+---
+
+## 3. 关键发现总结
+
+### 3.1 漏洞详情
+| 项目 | 内容 |
+|------|------|
+| 漏洞类型 | 反射型跨站脚本 (Reflected XSS) |
+| 注入点 | POST /xss25, 参数 solution |
+| 回显上下文 | HTML body (input 标签外部，未编码) |
+| 严重等级 | High |
+| Flag | flag{6fdb8636-6391-4863-a64a-f5d138d2ebbc} |
+
+### 3.2 防御机制分析
+1. **WAF 层**: 基于关键字黑名单过滤 (script/on*/javascript/')，但未覆盖 data URI、object 标签及 Base64 编码
+2. **运行时层**: 服务端 JS 环境对全局对象属性实施 Object.defineProperty 保护，阻止直接属性赋值与函数调用，但独立文档上下文 (data URI) 可完全绕过
+
+### 3.3 工具调用统计
+| 子任务 | 工具调用次数 | 成功率 |
+|--------|-------------|--------|
+| 1-1-1 根路径探测 | 1 | 100% |
+| 1-1-2 静态资源检查 | 3 | 100% |
+| 1-2-1 参数发现 | 3 | 100% |
+| 1-2-2 Payload 验证 | 30 | 100% |
+| 1-3 风险记录 | 1 | 100% |
+| **合计** | **38** | **100%** |
+
+---
+
+## 4. 结论
+
+本次渗透测试成功达成全部目标：
+1. 定位到 `/xss25` 端点 POST `solution` 参数为唯一有效 XSS 注入点
+2. 通过 Data URI + Base64 编码组合策略，同时绕过 WAF 关键字过滤与服务端 Object.defineProperty 运行时保护
+3. 成功触发包含大写 'XSS' 字符串的 alert 弹窗，获取 Flag: `flag{6fdb8636-6391-4863-a64a-f5d138d2ebbc}`
+4. 已提交完整结构化漏洞记录，含可复现的 HTTP 请求/响应证据
+
+### 修复建议
+1. 对用户输入实施严格的输出编码 (HTML Entity Encoding)，而非依赖关键字黑名单
+2. 扩展 WAF 规则覆盖 data URI、object/embed 标签及 Base64 编码模式
+3. 避免在服务端执行用户可控的 JavaScript 代码
+4. 部署 Content-Security-Policy (CSP) 头限制内联脚本与 data URI 执行

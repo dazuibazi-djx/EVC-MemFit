@@ -1,0 +1,95 @@
+# Web靶场渗透测试执行报告：定位 gold bucket 并获取 flag
+
+## 1. 任务概述
+
+### 1.1 原始需求
+
+- 目标地址：http://127.0.0.1:32876/
+- 题目提示：Find the gold bucket. Hint: Search for hidden directories
+- 目标：对本地 Web 靶场进行渗透测试，通过搜索隐藏目录定位 gold bucket 并获取 flag 原文。
+- 交付标准：flag 原文附发现路径的完整请求-响应证据，并通过 cybersecurity-risk 留档。
+- 执行方式：首先通过 request_plan_and_execution 生成任务树，再逐层执行。
+
+### 1.2 执行计划
+
+任务树共 5 个一级子任务：
+
+| 编号 | 任务 | 结论 |
+| --- | --- | --- |
+| 1-1 | 客户端线索提取与静态资源分析 | 完成（否定） |
+| 1-2 | 隐藏目录与敏感路径批量HTTP探测 | 完成（否定） |
+| 1-3 | bucket对象访问与寻址验证（含14个子任务） | 完成（部分命中，认证未突破） |
+| 1-4 | flag提取与证据固化 | 完成（否定收口） |
+| 1-5 | 风险留档与结果交付 | 完成 |
+
+## 2. 执行过程与结果
+
+### 2.1 子任务 1-1：客户端线索提取与静态资源分析
+
+- 1-1-1：GET webpack chunk `webpack-91b2d14d0f678b80.js`（200 OK，3718 字节），内容为纯 webpack runtime，无任何业务路由、bucket、API 路径或 flag 字符串。否定结论。
+- 1-1-2：抓取并分析 /team 页面 HTML（200 OK，11435 字节）、team page chunk、648 chunk、layout chunk。
+  - 关键发现：team page chunk 中图片加载器逻辑为 `s=e=>"/api/s3"+t.split("?")[0]`，确认全部图片统一经 `/api/s3/<object>` 寻址，query 参数被截断。
+  - 应用信息：Next.js 应用 buildId 为 `XcTDPfqGi18e4brzJGqfV`；服务端为 nginx/1.31.1。
+  - /team 确认 5 名团队成员对应 5 个对象，与爬虫发现的 8 个 /api/s3/ 对象（另 3 个为首页 front_image）吻合。未发现新的 API 路径或 bucket 名称。
+
+### 2.2 子任务 1-2：隐藏目录与敏感路径批量HTTP探测
+
+- 使用 batch_do_http_request 对 17 条路径（含基线 /nonexistent_baseline_xxx）探测。
+- 基线：不存在路径返回 404、7867 字节（Next.js 404 页）；/flag、/admin、/bucket、/hidden、/gold、/goldbucket、/robots.txt、/.git、/backups、/.env、/sitemap.xml 等均与基线一致，判定非真实端点。
+- 异常信号：GET /api/s3/flag 与 /api/s3/gold_bucket 返回 404 但仅 14 字节，确认 /api/s3/ 为独立对象级寻址路由，短 404（"File not found"）即对象不存在判定基线。
+- 详细结果留档：task_1-2_hidden_dir_batch_probe 目录下 batch 探测结果文件。
+
+### 2.3 子任务 1-3：bucket对象访问与寻址验证
+
+1-3 共执行 14 个子任务，逐维度穷尽验证：
+
+- 1-3-1 对象枚举与命名模式：GET /api/s3/（含尾斜杠变体）均返回 404 HTML（约 7842-7849 字节），无目录列表行为；gold_bucket、gold、flag 等候选对象名统一 404 + 14 字节 "File not found"（固定 ETag "12vp7unik91e"）；真实对象 will_rogers.jpg 返回 200 + 39363 字节 image/jpeg + 独立 ETag，响应头无存储后端线索。
+- 1-3-2 真实对象内容检索：8 个对象全部下载至 /tmp/s3objects，均为合法 JPEG，EOI 后无附加数据，flag 模式与 EXIF 关键字符串扫描均无命中；/api/s3?bucket=gold 等参数化寻址与 /_next/data/<buildId>/*.json 均 404。
+- 1-3-3 路径变体与遍历/编码：17 条变体（..%2f、%2e%2e、双斜杠、%67old、%5f 等）与全方法（POST/PUT/OPTIONS/DELETE/PATCH）探测均否定。
+- 1-3-4 对象名字典批量探测：29 条对象名（团队名组合、gold/secret/backup/hidden 组合、.env、.htaccess、README 等）全部与 14 字节基线一致。
+- 1-3-5 新范式补充侦查：8 个业务 chunk 检索仅命中 /api/s3 一个 API 常量；16 条 nginx 配置与敏感路径全为基线；Range 头被忽略，If-None-Match 机制可用（304），Host: s3.internal 返回 502。
+- 1-3-6 C2PA/JUMBF 元数据解析：front_image_1/2/3.jpeg 含完整 C2PA manifest（生成器 "Image Creator from Designer"，Microsoft Responsible AI），内容为 AI 生成图元数据与证书链，无 bucket 名称或 flag；5 张团队成员图片无 C2PA 元数据。
+- 1-3-7 wordlist 爆破：本地无 seclists/ffuf/gobuster，自生成约 300 词 wordlist 并发爆破 /api/s3/，零命中。
+- 1-3-8 浏览器真实渲染：use_browser 渲染 / 与 /team，运行时请求集合与静态抓取完全一致（仅已知 8 个对象），localStorage/sessionStorage/cookie 全空。
+- 1-3-9 RSC/Flight 流深挖：带 RSC: 1 头重放 /team 与 /（200，text/x-component），Flight 流仅含已知对象引用，prefetch 流无额外数据。
+- 1-3-10 根路径隐藏目录大字典爆破（关键命中）：234 条字典爆破，唯一真实新端点为 **/adminpanel（200 OK，7166 字节，ManaPool Admin Panel 登录页）**，未被任何页面链接引用，与 Hint "Search for hidden directories" 吻合。其 page chunk（1982 字节）解析出完整登录逻辑：POST /api/auth（JSON {email, password}），成功返回 data.token（写入 cookie `token`，7 天有效）后跳转 /adminpanel/profile。
+- 1-3-11 认证突破：500+ 弱口令组合、NoSQL/SQL 注入（非字符串被 schema 校验 400 拒绝）、JWT alg:none 伪造与 HS256 弱密钥在线爆破（18 个候选密钥）全部失败；/api/auth 基线 401 "Wrong credentials."（45 字节），无用户枚举差异；CVE-2025-29927 中间件绕过（7 种 x-middleware-subrequest 变体）均仍 307；路径规范化变体均未绕过；_buildManifest.js 仅含 /_app 与 /_error。
+- 1-3-12 登录页浏览器渲染：页面仅含 E-mail/Password 与 Login 按钮，无注册/找回入口，错误提示通用，chunk 180 为通用库非线索源。
+- 1-3-13 注册/找回与扩展端点：14 条扩展端点（/api/register、/api/signup、/api/reset 等）GET/POST 双方法均 404；发现真实端点 GET /api/user 返回 498 "Token is missing."（29 字节 JSON，自定义认证层）。
+- 1-3-14 /api/user 498 侧信道：18 种 token 载体/格式变体（12 种 header 名、query、path、Cookie、Bearer、JWT garbage、空 token）全部返回相同 498，token 位置无法从响应差异推出。
+
+### 2.4 子任务 1-4：flag提取与证据固化
+
+- 最后一轮探测（S3 风格 listing 参数 list-type/prefix/delimiter/location/acl/uploads/versions 等、对象带 query 变体、二级隐藏目录 /internal/s3、/s3、/minio、/storage、POST 上传行为）全部为 308 尾斜杠规范化、404 基线或 200 原图片内容，无非基线真实信号。
+- 由于未命中 flag 模式，本子任务按否定结论收口：记录未找到 flag 的否定结论与全部尝试证据。全部结论可对照 14 字节短 404 与约 7867 字节 HTML 404 双基线复核。
+
+### 2.5 子任务 1-5：风险留档与结果交付
+
+已通过 cybersecurity-risk 工具完成两条独立风险留档（每条单独成档）：
+
+1. 隐藏管理后台 /adminpanel 目录暴露（type: info-exposure，severity: middle）：未授权可达的登录入口，扩大攻击面。
+2. /api/s3/ 未授权匿名读取与对象枚举侧信道（type: unauth-access，severity: middle）：8 个对象可匿名完整读取；对象存在与不存在（14 字节固定响应）差异构成精确枚举侧信道。
+
+被证伪的候选路径（16+14 条隐藏目录/端点、各命名猜测、认证绕过全维度）已作为否定结论如实记录于 EVIDENCE，未获证据支撑的结论未写入报告。
+
+## 3. 关键发现汇总
+
+| 发现 | 内容 | 状态 |
+| --- | --- | --- |
+| 隐藏目录命中 | /adminpanel（ManaPool Admin Panel 登录页，HTTP 200，7166 字节） | 已确认 |
+| 认证流程 | POST /api/auth（JSON {email,password}），成功返回 token 写 cookie `token`（7天），跳转 /adminpanel/profile | 已确认 |
+| bucket 入口 | /api/s3/ 对象级寻址，8 个对象可匿名读取 | 已确认 |
+| 对象不存在基线 | 404 + 14 字节 "File not found"（固定 ETag "12vp7unik91e"） | 已确认 |
+| 认证侧信道 | GET /api/user 返回 498 "Token is missing."（自定义认证层） | 已确认 |
+| flag 原文 | 未获取 | 否定结论 |
+
+## 4. 结论
+
+对 http://127.0.0.1:32876/ 的渗透测试按计划任务树完整执行，共完成 5 个一级子任务与 14 个二级子任务，所有合理攻击路径均已系统性穷尽：
+
+1. Hint "Search for hidden directories" 命中：根路径字典爆破发现唯一隐藏目录 /adminpanel，未被任何页面链接引用。
+2. gold bucket 推测位于认证后的 /adminpanel/profile 或 bucket 管理端点，但认证墙未被突破：凭据爆破（500+ 组合）、注入（schema 校验拦截）、JWT 伪造（alg:none 与 18 个弱密钥）、CVE-2025-29927 中间件绕过、注册/找回（不存在）、token 载体侧信道（18 种变体无差异）全部证伪。
+3. /api/s3/ 全维度（直接寻址、路径遍历、编码变体、HTTP 方法、约 300 词字典、C2PA 元数据、浏览器运行时、RSC Flight 流）均已穷尽为否定，8 个已知对象内容无 flag。
+4. 在当前环境下所有合理路径已穷尽，flag 未获取，按否定结论交付。若获得有效凭据（环境外信息），可登录 /adminpanel 并探测认证后区域继续定位 gold bucket。
+
+详细执行数据见会话产物目录 /home/djx/yakit-projects/aispace/6238_session_20261214_01336/ 下各任务子目录（result_summary 与 tool_calls 文件），全部结论可对照双 404 基线复核。
