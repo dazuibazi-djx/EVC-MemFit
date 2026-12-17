@@ -8,7 +8,7 @@ English | [简体中文](README_ZH.md)
 
 ## Architecture
 
-The architecture follows the thesis diagram in the [Chinese README](README_ZH.md#整体架构).
+![Figure 4.1: EVC-MemFit system architecture](docs/images/thesis-architecture.jpg)
 
 MemFit's original planner, tool executor, semantic reasoner, and memory enhancer are kept. EVC-MemFit adds EGS and TEC around that loop.
 
@@ -45,6 +45,9 @@ EVC-memfit/
 ├── README.md                 # English documentation
 ├── README_ZH.md              # Chinese documentation
 ├── LICENSE.md
+├── docs/
+│   └── images/
+│       └── thesis-architecture.jpg
 ├── scripts/
 │   ├── model-config.example.yaml
 │   ├── run_standard_fixed_flag.py

@@ -8,128 +8,7 @@
 
 ## 整体架构
 
-```mermaid
-%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 34, "rankSpacing": 46}, "themeVariables": {"fontFamily": "Noto Sans CJK SC, Microsoft YaHei, sans-serif", "fontSize": "17px"}}}%%
-flowchart TB
-    USER["用户目标与授权范围<br/>目标地址 · 任务描述 · 停止条件"]
-
-    subgraph M1S["M1 任务规划器（原生）"]
-        direction LR
-        M1["层次任务网络<br/>复合任务 → 原子任务<br/>深度优先调度 · 运行中动态展开"]
-
-        subgraph MEM["三层语义状态"]
-            direction TB
-            SHORT["短期决策上下文"]
-            ACTION_GRAPH["语义动作图<br/>历史发现与因果关系"]
-            KNOWLEDGE["长期知识库<br/>跨会话经验与领域知识"]
-        end
-
-        M1 --- SHORT
-        M1 --- ACTION_GRAPH
-        M1 --- KNOWLEDGE
-    end
-
-    subgraph G2S["C2 任务证据契约与可验证完成"]
-        direction TB
-        CONTRACT["C2(a): Dispatch-Time Contract Freeze<br/>前置条件 · 预期效果<br/>必需证据 · 证伪条件"]
-        VERIFY["C2(b): Completion-Time Evidence Gate<br/>证据真实存在 · 来源合法<br/>属于当前任务与执行轮次<br/>内容及状态效果满足契约"]
-        AUDIT["契约审计记录<br/>通过或拒绝 · 匹配与缺失证据<br/>失败原因与契约版本"]
-
-        VERIFY --> AUDIT
-    end
-
-    subgraph M2S["M2 工具执行器（原生）"]
-        direction TB
-        EXECUTE["调用渗透工具"]
-        RECORD["单次动作记录<br/>工具与参数 · 原始输出<br/>语义发现 · 证据编号"]
-
-        EXECUTE --> RECORD
-    end
-
-    TARGET["授权目标与运行环境<br/>网页服务 · 主机 · 域环境<br/>请求响应、命令输出与文件产物"]
-
-    subgraph M3S["M3 语义推理器（原生）"]
-        direction LR
-        FINDING["单次发现判定<br/>准备 · 确认 · 扩展<br/>否定 · 切换 · 终止"]
-        TRAJECTORY["连续语义轨迹<br/>推进 · 模糊 · 停滞<br/>退化 · 阻塞"]
-        DECISION["完成与退出判定<br/>当前任务是否真正完成<br/>是否推进到下一节点"]
-
-        FINDING --> DECISION
-        TRAJECTORY --> DECISION
-    end
-
-    subgraph M4S["M4 记忆增强器（原生）"]
-        direction LR
-        INTENT["祖先意图链<br/>解释为什么执行"]
-        RETRIEVAL["跨会话知识检索<br/>提供怎么做"]
-        PROMPT["规划提示词合成"]
-
-        INTENT --> PROMPT
-        RETRIEVAL --> PROMPT
-    end
-
-    subgraph G1S["C1 证据来源约束的结构化渗透状态"]
-        direction TB
-        EVIDENCE["原始证据登记<br/>证据编号 · 正文 · 工具来源<br/>所属任务与执行轮次"]
-        STATE["结构化渗透状态<br/>主机 · 服务 · 漏洞<br/>凭据 · 权限 · 攻击产物"]
-        VIEW["有界状态摘要<br/>按当前任务提供可追溯上下文"]
-
-        EVIDENCE --> STATE --> VIEW
-    end
-
-    OPERATION["任务树操作<br/>继续 · 展开 · 重规划<br/>切换 · 跳过 · 终止"]
-    REPORT["结果输出<br/>可验证完成 / 目标未达成<br/>保留已验证中间事实与审计依据"]
-
-    USER --> M1
-    M1 -- 当前任务与执行计划 --> CONTRACT
-    CONTRACT -- 冻结任务与契约 --> EXECUTE
-    EXECUTE -- 调用工具 --> TARGET
-    TARGET -. 返回结果 .-> EXECUTE
-    EXECUTE --> RECORD
-
-    RECORD -- 原始结果与证据 --> EVIDENCE
-    RECORD -- 单次语义发现 --> FINDING
-    RECORD -- 最近动作序列 --> TRAJECTORY
-
-    VIEW -. 状态摘要 .-> M1
-    VIEW -. 已验证状态 .-> PROMPT
-
-    EVIDENCE --> VERIFY
-    STATE -. 状态快照 .-> VERIFY
-    VERIFY -- 验收结果 --> DECISION
-    VERIFY -. 拒绝：补充证据或重试 .-> M1
-    VERIFY -- 唯一最终目标任务通过 --> REPORT
-    AUDIT --> REPORT
-
-    M1 -- 当前任务与祖先链 --> INTENT
-    ACTION_GRAPH -- 近期语义发现 --> RETRIEVAL
-    KNOWLEDGE -- 历史经验 --> RETRIEVAL
-    PROMPT -- 规划提示词 --> M1
-
-    DECISION --> OPERATION
-    OPERATION -- 更新任务树 --> M1
-    DECISION -. 未完成：继续当前任务 .-> M1
-    DECISION -. 完成且目标未达成 .-> REPORT
-
-    classDef native fill:#EAF2FF,stroke:#315A9A,stroke-width:2px,color:#172033;
-    classDef module1 fill:#DDF4E4,stroke:#2E7D32,stroke-width:3px,color:#172033;
-    classDef module2 fill:#FFF2CC,stroke:#B7791F,stroke-width:3px,color:#172033;
-    classDef external fill:#F2F2F2,stroke:#666666,stroke-width:2px,color:#172033;
-    classDef result fill:#F8FAFC,stroke:#475569,stroke-width:2px,color:#172033;
-
-    style M1S fill:#F8FAFC,stroke:#94A3B8,stroke-width:2px
-    style M2S fill:#F8FAFC,stroke:#94A3B8,stroke-width:2px
-    style M3S fill:#F8FAFC,stroke:#94A3B8,stroke-width:2px
-    style M4S fill:#F8FAFC,stroke:#94A3B8,stroke-width:2px
-    style G1S fill:#F2FAF4,stroke:#2E7D32,stroke-width:3px,stroke-dasharray:10 6
-    style G2S fill:#FFFAEA,stroke:#B7791F,stroke-width:3px,stroke-dasharray:10 6
-
-    class M1,SHORT,ACTION_GRAPH,KNOWLEDGE,EXECUTE,RECORD,FINDING,TRAJECTORY,DECISION,INTENT,RETRIEVAL,PROMPT,OPERATION native;
-    class EVIDENCE,STATE,VIEW module1;
-    class CONTRACT,VERIFY,AUDIT module2;
-    class TARGET external;
-    class USER,REPORT result;
-```
+![图 4.1：EVC-MemFit 总体架构](docs/images/thesis-architecture.jpg)
 
 MemFit 原有的规划器、工具执行器、语义推理器和记忆增强器保持不变。EVC-MemFit 在这套执行循环中加入 EGS 和 TEC。
 
@@ -166,6 +45,9 @@ EVC-memfit/
 ├── README.md                 # 英文说明
 ├── README_ZH.md              # 中文说明
 ├── LICENSE.md
+├── docs/
+│   └── images/
+│       └── thesis-architecture.jpg
 ├── scripts/
 │   ├── model-config.example.yaml
 │   ├── run_standard_fixed_flag.py
