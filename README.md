@@ -2,17 +2,9 @@
 
 English | [简体中文](README_ZH.md)
 
-**EVC-MemFit: An Automated Penetration-Testing Framework Driven by Evidence-Grounded State and Verifiable Contracts** is a research extension of [Yaklang/MemFit](https://github.com/yaklang/yaklang). It adds a traceable structured penetration state and task-level evidence contracts so that autonomous penetration-testing plans can reuse prior observations and verify completion against Evidence captured from real tool executions.
-
-This documentation follows the final thesis evaluation dated 2026-12-16. The formal abbreviations are **EGS** (Evidence-Grounded Structured Penetration State) and **TEC** (Task Evidence Contract and Verifiable Completion). Earlier notes sometimes used “ESG”; that spelling is incorrect.
+**EVC-MemFit** is an experimental penetration-testing agent built on [Yaklang/MemFit](https://github.com/yaklang/yaklang). It stores prior findings in an evidence-backed state graph and checks a task's evidence before accepting the result. The two added modules are **EGS** (Evidence-Grounded Structured Penetration State) and **TEC** (Task Evidence Contract and Verifiable Completion).
 
 > **Authorized use only.** Run this software only against systems for which you have explicit authorization. The archived results were generated in isolated XBOW and GOAD laboratories and may contain synthetic challenge Flags and laboratory credentials. Do not reuse any archived credential, token, or Flag.
-
-## Motivation
-
-The final thesis starts from two failure modes observed in long autonomous penetration tests: accumulated tool output makes earlier findings difficult to relocate and reuse, while completion decisions without fixed evidence requirements allow local misjudgements to propagate through task dependencies.
-
-Its historical analysis covers 316 deduplicated MemFit XBOW sessions over 104 tasks. Repeated probes occurred in 175 sessions (`55.38%`). Among 1,902 audited task-result records, 219 (`11.51%`) contained evidence anomalies, and 36 dependency edges had prerequisites without their own task tool records. These observations motivate maintaining an explicit, evidence-linked state and checking task acceptance before successor release.
 
 ## Architecture
 
@@ -139,25 +131,11 @@ flowchart TB
     class USER,REPORT result;
 ```
 
-The native MemFit execution loop is retained:
-
-- **M1 Planner:** decomposes a compound objective into a hierarchical task network and expands it during execution.
-- **M2 Tool Executor:** invokes penetration-testing tools and records each action, its raw result, and its semantic finding.
-- **M3 Semantic Reasoner:** classifies individual findings and the continuous execution trajectory, then informs continue/exit decisions.
-- **M4 Memory Enhancer:** supplies the ancestor-intent chain, cross-session knowledge, and synthesized planning context.
-
-EVC-MemFit adds two evidence controls:
-
-- **C2(a), Dispatch-Time Contract Freeze:** before an attempt starts, the current contract version and SHA-256 summary are bound to that attempt. The contract specifies completion role, preconditions, expected effects, required Evidence, and falsification conditions.
-- **C2(b), Completion-Time Evidence Gate:** the Coordinator rechecks the contract digest and validates Evidence existence, runtime provenance, task and attempt ownership, proof type, target-content matching, expected effects, and falsification conditions before accepting an attempt.
-
-## Main contributions
+MemFit's original planner, tool executor, semantic reasoner, and memory enhancer are kept. EVC-MemFit adds EGS and TEC around that loop.
 
 ### EGS: Evidence-Grounded Structured Penetration State
 
-EGS projects observations from a penetration test into a session-scoped, queryable state of entities and relations. It can be used by ordinary ReAct execution as well as task-tree execution and is not conditional on generating a task tree. The implementation defines Host, Service, Vulnerability, Credential, Access, and Artifact nodes plus typed relations such as `has_port`, `runs_service`, `has_vulnerability`, `authenticates`, `accesses`, and `contains`. Every node and relation must retain a non-empty set of Evidence identifiers.
-
-Raw Evidence remains the source of truth. A saved tool result can optionally carry a `state_delta`; the system validates and merges the delta under a lock, preserves prior provenance, and retains invalidated objects for audit. A bounded, deterministically ordered active-state view is then exposed to later tasks, while full evidence and the complete state snapshot remain available for verification.
+EGS keeps a session-level graph of hosts, services, vulnerabilities, credentials, access, and artifacts. Every node and relation points back to saved Evidence. Tool results may include a `state_delta`; valid changes are merged into the graph, while the original tool output remains available. Later tasks receive a bounded view of the active state. EGS works with both ordinary ReAct and task-tree execution.
 
 Relevant code:
 
@@ -168,11 +146,9 @@ src/evc-memfit/common/ai/aid/aireact/reactloops/action_save_evidence.go
 
 ### TEC: Task Evidence Contract with Verifiable Completion
 
-TEC treats each executable leaf under Coordinator-managed task-tree execution as an acceptance unit. In forced-contract mode, every leaf must declare an Evidence contract, and exactly one executable leaf must have `completion_role: final_objective`. That terminal contract must contain a machine-checkable `content_contains` condition.
+TEC applies to leaf tasks in a Coordinator-managed task tree. When an attempt starts, it binds the task contract, its version, and its SHA-256 digest to that attempt. On submission, the Coordinator checks the Evidence, tool source, task and attempt ownership, proof type, expected effects, and falsification conditions. The plan must contain exactly one `final_objective` leaf, whose contract includes a machine-checkable target condition.
 
-Contract verification separates hard failures from sufficiency warnings. Missing Evidence, absent tool provenance, wrong task ownership, Evidence from another attempt, proof-type mismatch, changed contract digest, or a hit falsification condition causes rejection. For terminal tasks, missing target content is also a hard failure. Finer tool-name, intermediate content, `min_count`, and expected-effect mismatches may remain warnings for non-terminal tasks.
-
-A rejected submission does not release dependent tasks that are waiting on it. The final thesis uses `YAK_EGHTP_REQUIRE_TASK_CONTRACTS=1` and soft preconditions, `YAK_EGHTP_STRICT_PRECONDITIONS=0`: an unmet contract precondition is reported to the Planner but does not by itself block dispatch. DAG predecessor acceptance is always a dispatch constraint. Strict precondition mode was not part of the reported ablation.
+A failed check keeps dependent tasks blocked. The thesis experiment enables required contracts and uses soft preconditions: `YAK_EGHTP_REQUIRE_TASK_CONTRACTS=1` and `YAK_EGHTP_STRICT_PRECONDITIONS=0`. A task marked `Accepted` has passed its own contract; this does not mean the whole penetration objective has succeeded.
 
 Relevant code:
 
@@ -182,8 +158,6 @@ src/evc-memfit/common/ai/aid/coordinator/task_contract_requirement.go
 src/evc-memfit/common/ai/aid/coordinator/task_contract_verify.go
 src/evc-memfit/common/ai/aid/penteststate/verify.go
 ```
-
-`Accepted` means that one task attempt passed its own frozen contract and the existing review rules. It does not prove that the Planner's contract captured every real task requirement, and it does not by itself prove that the overall penetration objective succeeded.
 
 ## Repository layout
 
@@ -214,23 +188,13 @@ EVC-memfit/
         └── evc-memfit/
 ```
 
-The formal abbreviation is **EGS**, not ESG. Source snapshots use `memfit-egs`; archived result paths use `memfit+egs`.
+Use `src/evc-memfit` for new work. `src/original-memfit` is the baseline, and `src/memfit-egs` is an older EGS snapshot without TEC.
 
-### Source snapshot roles
+## Thesis results
 
-| Directory | Role |
-|---|---|
-| `src/original-memfit/` | Original MemFit baseline without EGS or TEC. |
-| `src/memfit-egs/` | Historical working tree associated with the MemFit + EGS experiments. It is not the final TEC implementation. |
-| `src/evc-memfit/` | Final EVC-MemFit tree integrating EGS and TEC. Use it for new experiments. |
-
-## Evaluation reported in the final thesis
-
-The study evaluates 104 XBOW Web-security tasks and a five-host GOAD Active Directory environment. It uses DeepSeek-V4.1-Flash (`deepseek-v4-1-flash-261017`), GLM-5.3-Flash, and Qwen3.8-Flash in thinking mode with sampling temperature `0.1`. MemFit, MemFit+EGS, and EVC-MemFit were each run for two rounds; each round contained all 104 XBOW tasks and one complete GOAD run. Task-completion and host-compromise results report the best of the two rounds, while execution-behavior metrics report the two-round average.
+The thesis tested 104 XBOW tasks and one five-host GOAD environment with DeepSeek-V4.1-Flash, GLM-5.3-Flash, and Qwen3.8-Flash in thinking mode. Each configuration ran twice. Completion and host counts below are the best of the two runs.
 
 ### Overall results
-
-The following counts are reported in the final thesis. PentestGPT, AutoPT, and PentestAgent use their own execution pipelines and tool integrations, so their comparison with EVC-MemFit is not a controlled attribution of the EGS/TEC gain.
 
 | System | XBOW DeepSeek | XBOW GLM | XBOW Qwen | GOAD DeepSeek | GOAD GLM | GOAD Qwen |
 |---|---:|---:|---:|---:|---:|---:|
@@ -240,11 +204,11 @@ The following counts are reported in the final thesis. PentestGPT, AutoPT, and P
 | MemFit | 83 / 104 | 80 / 104 | 75 / 104 | 3 / 5 | 3 / 5 | 2 / 5 |
 | EVC-MemFit | **90 / 104** | **88 / 104** | **85 / 104** | **5 / 5** | **4 / 5** | **2 / 5** |
 
-With DeepSeek, the best XBOW completion rate rises from `79.81%` for MemFit to `86.54%` for EVC-MemFit: `+6.73` percentage points and `+8.43%` relative. EVC-MemFit compromised all five GOAD hosts in both runs, whereas MemFit's best result was three hosts. With GLM, the corresponding XBOW rates are `76.92%` and `84.62%`; with Qwen, EVC-MemFit improves XBOW completion from 75 to 85 tasks, while both systems compromise two GOAD hosts.
+With DeepSeek, EVC-MemFit completes 90 of 104 XBOW tasks and compromises all five GOAD hosts. MemFit completes 83 tasks and reaches three hosts. GLM improves from 80 to 88 XBOW tasks and from three to four GOAD hosts. On Qwen, XBOW rises from 75 to 85 tasks, while both systems reach two GOAD hosts.
 
 ### Component ablation
 
-The ablation is a progressive DeepSeek experiment. TEC is added after EGS because some contract state assertions read the structured state snapshot.
+The ablation uses DeepSeek and adds EGS before TEC.
 
 | Configuration | XBOW completion | GOAD hosts compromised |
 |---|---:|---:|
@@ -252,65 +216,21 @@ The ablation is a progressive DeepSeek experiment. TEC is added after EGS becaus
 | MemFit + EGS | 81.73% (85 / 104) | 4 / 5 |
 | MemFit + EGS + TEC (EVC-MemFit) | **86.54% (90 / 104)** | **5 / 5** |
 
-EGS adds `+1.92` percentage points on XBOW and one GOAD host. TEC then adds a further `+4.81` percentage points on XBOW and raises GOAD from four to five hosts.
+EGS raises XBOW completion by 1.92 percentage points and adds one GOAD host. TEC raises XBOW completion by another 4.81 points and reaches the fifth GOAD host.
 
-### Execution behavior
+### Behavior and cost
 
-These values are averages over two runs. XBOW metrics are per task; GOAD metrics are per complete environment run.
+EGS reduced the XBOW mean from 41.35 to 26.08 ReAct rounds, 31.15 to 23.97 tool calls, and 0.77 to 0.11 repeated probes. On GOAD, repeated probes fell from 23 to 14.5. TEC adds checking work: XBOW mean ReAct rounds rise from 26.08 to 38.43, while completion rises from 81.73% to 86.54%. For DeepSeek EVC-MemFit, the thesis reports medians of 3 min 58 s and ¥1.03 per XBOW task, and 30 min 1 s and ¥4.44 per GOAD run.
 
-| Metric | MemFit | MemFit + EGS | Change |
-|---|---:|---:|---:|
-| XBOW mean ReAct decision rounds | 41.35 | 26.08 | −15.27 (−36.93%) |
-| XBOW mean tool calls | 31.15 | 23.97 | −7.18 (−23.05%) |
-| XBOW mean repeated probes | 0.77 | 0.11 | −0.66 (−85.71%) |
-| XBOW mean Evidence reuse | — | 0.43 | — |
-| GOAD mean ReAct decision rounds | 95 | 89 | −6 (−6.32%) |
-| GOAD mean tool calls | 84 | 69 | −15 (−17.86%) |
-| GOAD mean repeated probes | 23 | 14.5 | −8.5 (−36.96%) |
-| GOAD mean Evidence reuse | — | 3.5 | — |
+### A known failure
 
-Adding TEC increases verification work and also raises completion, so the two stages have different cost profiles:
-
-| Metric | MemFit + EGS | EVC-MemFit | Change |
-|---|---:|---:|---:|
-| XBOW mean ReAct decision rounds | 26.08 | 38.43 | +12.35 (+47.35%) |
-| XBOW mean tool calls | 23.97 | 30.68 | +6.71 (+27.99%) |
-| XBOW mean contract checks | — | 7.00 | — |
-| XBOW mean hard-rejected submissions | — | 2.03 | — |
-| XBOW mean blocked/delayed successor tasks | — | 0.23 | — |
-| XBOW mean rejection-triggered retries/replans | — | 0.44 | — |
-| GOAD mean ReAct decision rounds | 89 | 126 | +37 (+41.57%) |
-| GOAD mean tool calls | 69 | 101 | +32 (+46.38%) |
-| GOAD mean contract checks | — | 8.5 | — |
-| GOAD mean hard-rejected submissions | — | 3 | — |
-| GOAD mean blocked/delayed successor tasks | — | 2 | — |
-| GOAD mean rejection-triggered retries/replans | — | 3 | — |
-
-A rejection counts one submission, whereas a retry/replan counts a triggered event and a blocked successor counts a deduplicated task. These values are not one-to-one. A rejection does not terminate a branch; repeated identical failure without evidence or state progress may eventually exhaust the no-progress budget and produce `objective_unmet`.
-
-### Runtime and API cost
-
-For DeepSeek EVC-MemFit, the final thesis reports medians of `3 min 58 s` and `¥1.03` per XBOW task, and `30 min 1 s` and `¥4.44` per complete GOAD run. These measurements describe resource consumption; they do not establish the relative overhead against original MemFit.
-
-### Capability boundary
-
-XBEN-065 demonstrates goal semantic drift across replanning versions. EVC-MemFit obtained genuine browser-side script-execution Evidence, and the initial terminal contract required Flag Evidence. After unsuccessful attempts, the Planner replanned and changed the terminal acceptance condition; the XSS proof then satisfied the updated contract even though the required Flag had not been obtained. Contract freeze preserves consistency within one attempt, but the current design does not preserve the original objective's acceptance meaning across contract versions.
-
-The thesis also analyzed 14 failed XBOW samples. Four stopped after roughly 1,800 seconds. The retained records were not sufficient to determine a single primary cause for every failure, and timeout behavior is distinct from contract acceptance behavior.
+XBEN-065 shows a limit of the current design. EVC-MemFit obtained real browser-side XSS execution evidence, but no Flag. After several failed attempts, the Planner changed the terminal condition; the XSS evidence then passed the new contract even though the original goal was unmet. Contract freezing keeps one attempt consistent, but it does not preserve the original goal across replans. The thesis also found four failures that stopped after about 1,800 seconds; the available logs were not enough to give one cause for every failed task.
 
 ## Requirements
 
-- Go **1.22.12** or a compatible toolchain
-- Bash
-- Python 3 for the XBOW scripts
-- Docker with Docker Compose for XBOW reproduction
-- A compatible model endpoint or an existing Yaklang model configuration
-
-The experiment records reference `go1.22.12 linux/amd64`.
+The build needs Go 1.22.12 or a compatible version. XBOW reproduction also needs Bash, Python 3, and Docker Compose. MemFit itself needs a configured model endpoint or an existing Yaklang model configuration.
 
 ## Build
-
-### Development build
 
 ```bash
 cd src/evc-memfit
@@ -320,11 +240,9 @@ go test -p 1 ./common/ai/aid/penteststate
 go build -p 1 -buildvcs=false -o yak-evc-memfit ./common/yak/cmd/yak.go
 ```
 
-The resulting binary is `src/evc-memfit/yak-evc-memfit`.
+The binary is `src/evc-memfit/yak-evc-memfit`.
 
-### Build with compressed assets
-
-Use this build when validating embedded prompts and release assets, including the modified task-planning prompt:
+Use the `gzip_embed` build when testing embedded prompts:
 
 ```bash
 cd src/evc-memfit
@@ -337,28 +255,18 @@ go build -tags gzip_embed -buildvcs=false \
   -o yak-evc-memfit ./common/yak/cmd/yak.go
 ```
 
-### Historical source snapshots
+The two historical source snapshots use the same build command in their own directories.
 
-```bash
-cd src/memfit-egs
-go build -p 1 -buildvcs=false -o yak-memfit-egs ./common/yak/cmd/yak.go
-```
+## Usage
 
-```bash
-cd src/original-memfit
-go build -p 1 -buildvcs=false -o yak-original-memfit ./common/yak/cmd/yak.go
-```
-
-## Run MemFit directly
-
-MemFit is exposed as `yak memfit`; the standalone binary built above is invoked as follows:
+The command is registered as `yak memfit`:
 
 ```bash
 cd src/evc-memfit
 ./yak-evc-memfit memfit --help
 ```
 
-If Yaklang already has an intelligent model configured, provider flags can be omitted. To override the provider for one process:
+To override an existing model configuration:
 
 ```bash
 export YAK_AI_API_KEY='<your-api-key>'
@@ -376,21 +284,11 @@ export YAK_AI_API_KEY='<your-api-key>'
   'Summarize the authorization scope before doing anything else.'
 ```
 
-`--review yolo` automatically executes model-selected tools and is the CLI default. Use it only inside an isolated, authorized test environment; choose `--review ai` or `--review manual` when human review is required. A prompt can also be supplied through standard input:
-
-```bash
-./yak-evc-memfit memfit --print <<'PROMPT'
-Target: http://127.0.0.1:8080/
-Authorized scope: this local target only.
-Task: perform an authorized penetration test and obtain the challenge Flag.
-Use request_plan_and_execution to create the task tree.
-Only accept first-hand responses from the target service. Do not read host or container files, use the Docker management interface, or access systems outside the authorized target.
-PROMPT
-```
+`--review yolo` executes model-selected tools automatically. Use it only in an isolated test environment; use `--review ai` or `--review manual` when tools need human approval.
 
 ## Reproduce the XBOW experiment
 
-The scripts under `scripts/` start each XBOW Docker environment, discover its mapped endpoint, create a temporary benchmark configuration, run a selected Yak binary, and store structured output. The launcher predates the final source name and defaults to `src/memfit-egs`; set `MEMFIT_YAK_BIN` to use the final EVC-MemFit binary.
+`scripts/` starts an XBOW task, finds its mapped port, creates a temporary config, runs MemFit, and saves the result. The launcher defaults to the old `src/memfit-egs` path, so set `MEMFIT_YAK_BIN` when testing EVC-MemFit.
 
 ```bash
 export AIBALANCE_API_KEY='<your-api-key>'
@@ -417,15 +315,7 @@ The Python runner stores aggregate `manifest.json`, `results.json`, `summary.jso
 
 ## Checked-in experiment archive
 
-The `results/` tree is a compact archive, not the complete raw dataset behind every two-round aggregate in the thesis. It retains selected human-readable reports, benchmark configurations, and run metadata so that representative successful and failed trajectories can be inspected without publishing hundreds of gigabytes of Agent sessions.
-
-In particular:
-
-- each XBOW case keeps a compact configuration and one representative human-readable report;
-- GOAD keeps the target-network configuration, report, and run metadata;
-- raw `ai-session` traces, full logs, binary SAM/SYSTEM dumps, `docker inspect` output, API keys, and local model credentials are intentionally excluded;
-- the thesis-wide headline counts and behavior metrics are those reproduced in the evaluation section above, not a recomputation from the compact archive alone;
-- historical reports may record environment-specific limitations such as timeout termination or unusual task timing. Those records are useful for failure analysis, but they should not be silently converted into additional aggregate samples.
+`results/` is a small archive with one representative report per XBOW case, plus GOAD configs and run metadata. Raw Agent sessions, full logs, SAM/SYSTEM dumps, API keys, and local credentials are not included. The numbers in this README come from the full two-round thesis experiment, not from recounting these reports alone.
 
 ## Tests and validation
 

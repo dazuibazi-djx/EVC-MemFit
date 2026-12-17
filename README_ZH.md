@@ -2,17 +2,9 @@
 
 [English](README.md) | 简体中文
 
-**EVC-MemFit：证据支撑与可验证契约驱动的自动化渗透测试框架**是基于 [Yaklang/MemFit](https://github.com/yaklang/yaklang) 的研究型扩展。它在 MemFit 的会话 Evidence 和执行循环之上加入可追踪的结构化渗透状态，以及任务级证据契约，使自主渗透测试能够复用早期观察，并依据真实工具执行产生的 Evidence 核验任务是否完成。
-
-本文档以 2026-12-16 的最终论文及其实验口径为准。正式缩写为 **EGS**（Evidence-Grounded Structured Penetration State）与 **TEC**（Task Evidence Contract and Verifiable Completion）；此前材料中出现的“ESG”是笔误。
+**EVC-MemFit** 是一个基于 [Yaklang/MemFit](https://github.com/yaklang/yaklang) 的实验性渗透测试 Agent。它把已有发现保存为带证据引用的结构化状态，并在任务被接受前检查提交的证据。新增的两个模块分别是 **EGS**（Evidence-Grounded Structured Penetration State）和 **TEC**（Task Evidence Contract and Verifiable Completion）。
 
 > **仅限授权使用。** 只能在明确授权的系统中运行。仓库中的实验数据来自隔离的 XBOW 与 GOAD 靶场，可能包含合成 Flag 和合成实验凭据；不得复用任何归档凭据、令牌或 Flag 攻击真实系统。
-
-## 研究动机
-
-最终论文从长程自动化渗透测试中的两类失败现象出发：工具输出持续累积后，早期发现难以重新定位和复用；任务完成判定缺少固定的证据要求时，局部误判可能沿任务依赖链向后传播。
-
-历史轨迹分析覆盖 104 道 XBOW 任务对应的 316 个去重 MemFit 会话，其中 175 个会话（`55.38%`）出现重复探测。对 1,902 条去重任务结果记录的审计发现 219 条（`11.51%`）存在证据异常；另有 36 条依赖边的前驱任务缺少自身的工具执行记录。这些问题构成了显式证据关联状态与后继释放前完成核验的设计动机。
 
 ## 整体架构
 
@@ -139,25 +131,11 @@ flowchart TB
     class USER,REPORT result;
 ```
 
-EVC-MemFit 保留 MemFit 原有的执行闭环：
-
-- **M1 任务规划器：** 将复合目标分解为层次任务网络，并在执行过程中动态展开。
-- **M2 工具执行器：** 调用渗透测试工具，记录单次动作、原始结果与语义发现。
-- **M3 语义推理器：** 判断单次发现与连续执行轨迹，为继续或退出决策提供依据。
-- **M4 记忆增强器：** 提供祖先意图链、跨会话知识和规划提示词合成。
-
-在此基础上增加两个证据控制点：
-
-- **C2(a)，派发时契约冻结：** 一次执行尝试开始前，将当前契约版本及其 SHA-256 摘要绑定到该尝试。契约显式描述完成角色、前置条件、预期效果、必需证据和证伪条件。
-- **C2(b)，完成时证据门禁：** Coordinator 在接受任务前重新核对契约摘要，并检查 Evidence 是否存在、运行时来源是否真实、任务与执行尝试归属、证明类型、目标内容、预期效果和证伪条件。
-
-## 两个核心贡献
+MemFit 原有的规划器、工具执行器、语义推理器和记忆增强器保持不变。EVC-MemFit 在这套执行循环中加入 EGS 和 TEC。
 
 ### EGS：带证据来源的结构化渗透状态
 
-EGS 将渗透测试中的观察组织为会话级、可查询的实体与关系。它既可用于普通 ReAct 执行，也可用于任务树执行，状态更新不以生成任务树为前提。当前实现定义 Host、Service、Vulnerability、Credential、Access 和 Artifact 六类节点，以及 `has_port`、`runs_service`、`has_vulnerability`、`authenticates`、`accesses`、`contains` 等有类型关系。每个节点和关系都必须关联非空的 Evidence 编号集合。
-
-原始 Evidence 仍是事实来源。工具结果保存后可携带可选的 `state_delta`；系统在锁保护下校验、合并并提交增量，累积已有来源，同时保留失效对象以支持回溯。之后，系统按稳定顺序生成有界有效状态摘要供后续任务使用；完整 Evidence 和状态快照仍可用于核验。
+EGS 按会话维护主机、服务、漏洞、凭据、访问状态和产物之间的关系图，每个节点和关系都关联到原始 Evidence。工具结果可以携带 `state_delta`，系统把合法变化合并到状态图，同时保留原始输出。后续任务看到的是经过限制的有效状态摘要。EGS 同时适用于普通 ReAct 和任务树执行。
 
 主要代码：
 
@@ -168,11 +146,9 @@ src/evc-memfit/common/ai/aid/aireact/reactloops/action_save_evidence.go
 
 ### TEC：任务证据契约与可验证完成
 
-TEC 以 Coordinator 管理的任务树叶任务为验收单元。在强制契约模式下，每个可执行叶任务都必须声明 Evidence 契约，并且整个计划必须且只能包含一个 `completion_role: final_objective` 叶任务；该终态契约还必须包含可机器核验的 `content_contains` 条件。
+TEC 只作用于 Coordinator 管理的任务树叶任务。执行尝试开始时，系统把任务契约、契约版本和 SHA-256 摘要绑定到本次尝试。提交结果后，Coordinator 检查 Evidence、工具来源、任务与执行尝试归属、证明类型、预期效果和证伪条件。计划中必须只有一个 `final_objective` 叶任务，其契约需要包含可机器检查的目标条件。
 
-完成核验区分硬性失败与充分性告警。Evidence 不存在、缺少真实工具来源、任务归属错误、当前任务证据不属于本次尝试、证明类型不匹配、契约摘要变化或命中证伪条件时，提交会被拒绝；终态任务未匹配目标内容也属于硬性失败。对于普通中间任务，较细的工具名称、内容片段、`min_count` 和预期效果偏差可以记录为告警，不单独导致拒绝。
-
-被拒绝的提交不会释放依赖其成功的后继任务。最终论文实验使用 `YAK_EGHTP_REQUIRE_TASK_CONTRACTS=1` 和软前置条件 `YAK_EGHTP_STRICT_PRECONDITIONS=0`：未满足的契约前置条件会反馈给 Planner，但不单独阻断派发。DAG 前驱任务必须 Accepted 仍是派发约束；严格前置条件模式没有计入论文中的消融实验。
+核验失败时，依赖该任务的后继任务不会被释放。论文实验开启了强制契约，并采用软前置条件：`YAK_EGHTP_REQUIRE_TASK_CONTRACTS=1`、`YAK_EGHTP_STRICT_PRECONDITIONS=0`。`Accepted` 只表示当前任务通过了契约，不代表整个渗透目标已经完成。
 
 主要代码：
 
@@ -182,8 +158,6 @@ src/evc-memfit/common/ai/aid/coordinator/task_contract_requirement.go
 src/evc-memfit/common/ai/aid/coordinator/task_contract_verify.go
 src/evc-memfit/common/ai/aid/penteststate/verify.go
 ```
-
-`Accepted` 仅表示某个任务尝试通过了其冻结契约及原有审核规则。它不代表 Planner 生成的契约已经覆盖真实任务的全部条件，也不单独代表整个渗透测试目标已经成功。
 
 ## 仓库结构
 
@@ -214,23 +188,13 @@ EVC-memfit/
         └── evc-memfit/
 ```
 
-正式缩写是 **EGS**，不是 ESG。源码目录使用 `memfit-egs`，实验结果目录使用 `memfit+egs`。
+新实验使用 `src/evc-memfit`。`src/original-memfit` 是原版基线，`src/memfit-egs` 是不含 TEC 的旧版 EGS 快照。
 
-### 三个源码快照的用途
+## 论文结果
 
-| 目录 | 用途 |
-|---|---|
-| `src/original-memfit/` | 不包含 EGS 与 TEC 的原版 MemFit 基线。 |
-| `src/memfit-egs/` | 与 MemFit + EGS 实验对应的历史工作树，不是最终 TEC 实现。 |
-| `src/evc-memfit/` | 集成 EGS 与 TEC 的最终 EVC-MemFit，新实验应使用此目录。 |
-
-## 最终论文实验
-
-论文在 104 道 XBOW Web 安全任务和包含 5 台主机的 GOAD Active Directory 环境中进行评估。模型为 DeepSeek-V4.1-Flash（`deepseek-v4-1-flash-261017`）、GLM-5.3-Flash 和 Qwen3.8-Flash，均启用思考模式，采样温度为 `0.1`。MemFit、MemFit+EGS 与 EVC-MemFit 三种配置各独立运行两轮，每轮包含全部 104 道 XBOW 任务和一次完整 GOAD 运行。任务完成数与攻陷主机数报告两轮中的最佳结果，执行行为指标报告两轮均值。
+论文使用 DeepSeek-V4.1-Flash、GLM-5.3-Flash 和 Qwen3.8-Flash 的思考模式，测试了 104 道 XBOW 题目和包含 5 台主机的 GOAD 环境。三种配置各运行两轮，下表中的完成数和主机数取两轮最好结果。
 
 ### 总体结果
-
-下表为最终论文中的结果。PentestGPT、AutoPT 和 PentestAgent 使用各自的执行流程与工具集成，因此它们与 EVC-MemFit 的差异不能全部归因于 EGS/TEC。
 
 | 系统 | XBOW DeepSeek | XBOW GLM | XBOW Qwen | GOAD DeepSeek | GOAD GLM | GOAD Qwen |
 |---|---:|---:|---:|---:|---:|---:|
@@ -240,11 +204,11 @@ EVC-memfit/
 | MemFit | 83 / 104 | 80 / 104 | 75 / 104 | 3 / 5 | 3 / 5 | 2 / 5 |
 | EVC-MemFit | **90 / 104** | **88 / 104** | **85 / 104** | **5 / 5** | **4 / 5** | **2 / 5** |
 
-使用 DeepSeek 时，XBOW 最高完成率由 MemFit 的 `79.81%` 提升到 EVC-MemFit 的 `86.54%`，提高 `6.73` 个百分点，相对提升 `8.43%`。EVC-MemFit 在两次 GOAD 运行中均攻陷全部 5 台主机，而 MemFit 的最佳结果为 3 台。GLM 配置下两者的 XBOW 最高完成率分别为 `76.92%` 和 `84.62%`；Qwen 配置下 EVC-MemFit 的 XBOW 完成数由 75 提高到 85，但两者在 GOAD 中均攻陷 2 台主机。
+使用 DeepSeek 时，EVC-MemFit 在 XBOW 上完成 90/104，并攻陷 GOAD 全部 5 台主机；MemFit 分别为 83/104 和 3 台。GLM 下 XBOW 从 80 提高到 88，GOAD 从 3 台提高到 4 台。Qwen 下 XBOW 从 75 提高到 85，两者在 GOAD 上都攻陷 2 台。
 
 ### 组件消融
 
-消融实验采用 DeepSeek 的递进式配置。由于 TEC 的部分状态断言需要读取 EGS 维护的结构化状态快照，因此先加入 EGS，再加入 TEC。
+消融实验使用 DeepSeek，先加入 EGS，再加入 TEC。
 
 | 系统配置 | XBOW 完成率 | GOAD 攻陷主机数 |
 |---|---:|---:|
@@ -252,65 +216,21 @@ EVC-memfit/
 | MemFit + EGS | 81.73%（85 / 104） | 4 / 5 |
 | MemFit + EGS + TEC（EVC-MemFit） | **86.54%（90 / 104）** | **5 / 5** |
 
-EGS 使 XBOW 完成率提高 `1.92` 个百分点，并多攻陷 1 台 GOAD 主机。TEC 在此基础上使 XBOW 完成率再提高 `4.81` 个百分点，并使 GOAD 从 4 台增加到 5 台。
+EGS 使 XBOW 完成率提高 1.92 个百分点，并多攻陷 1 台 GOAD 主机。TEC 再提高 4.81 个百分点，并攻陷第 5 台主机。
 
-### 执行行为
+### 执行开销
 
-以下指标均为两轮实验均值。XBOW 按题统计，GOAD 按一次完整环境运行统计。
+EGS 使 XBOW 的平均 ReAct 轮数从 41.35 降到 26.08，工具调用从 31.15 降到 23.97，重复探测从 0.77 降到 0.11；GOAD 的重复探测从 23 降到 14.5。TEC 增加了核验开销，XBOW 平均 ReAct 轮数从 26.08 升到 38.43，但完成率从 81.73% 升到 86.54%。DeepSeek EVC-MemFit 在 XBOW 上的时间和费用中位数为 3 分 58 秒、1.03 元，GOAD 为 30 分 1 秒、4.44 元。
 
-| 指标 | MemFit | MemFit + EGS | 变化 |
-|---|---:|---:|---:|
-| XBOW 平均 ReAct 决策轮数 | 41.35 | 26.08 | −15.27（−36.93%） |
-| XBOW 平均工具调用次数 | 31.15 | 23.97 | −7.18（−23.05%） |
-| XBOW 平均重复探测次数 | 0.77 | 0.11 | −0.66（−85.71%） |
-| XBOW 平均 Evidence 复用次数 | — | 0.43 | — |
-| GOAD 平均 ReAct 决策轮数 | 95 | 89 | −6（−6.32%） |
-| GOAD 平均工具调用次数 | 84 | 69 | −15（−17.86%） |
-| GOAD 平均重复探测次数 | 23 | 14.5 | −8.5（−36.96%） |
-| GOAD 平均 Evidence 复用次数 | — | 3.5 | — |
+### 一个失败案例
 
-加入 TEC 后，核验工作增加，但任务完成率也同步提高：
-
-| 指标 | MemFit + EGS | EVC-MemFit | 变化 |
-|---|---:|---:|---:|
-| XBOW 平均 ReAct 决策轮数 | 26.08 | 38.43 | +12.35（+47.35%） |
-| XBOW 平均工具调用次数 | 23.97 | 30.68 | +6.71（+27.99%） |
-| XBOW 平均契约核验次数 | — | 7.00 | — |
-| XBOW 平均硬性核验未通过提交数 | — | 2.03 | — |
-| XBOW 平均被阻断或推迟的后继任务数 | — | 0.23 | — |
-| XBOW 平均拒绝后重试或重规划次数 | — | 0.44 | — |
-| GOAD 平均 ReAct 决策轮数 | 89 | 126 | +37（+41.57%） |
-| GOAD 平均工具调用次数 | 69 | 101 | +32（+46.38%） |
-| GOAD 平均契约核验次数 | — | 8.5 | — |
-| GOAD 平均硬性核验未通过提交数 | — | 3 | — |
-| GOAD 平均被阻断或推迟的后继任务数 | — | 2 | — |
-| GOAD 平均拒绝后重试或重规划次数 | — | 3 | — |
-
-拒绝按提交计数，重试/重规划按事件计数，受阻后继按任务去重，三者并非一一对应。单次拒绝不会直接终止分支；只有同一分支在没有新增证据或状态进展时连续出现相同失败并达到无进展预算，系统才终止该分支并报告 `objective_unmet`。
-
-### 执行时间与 API 费用
-
-DeepSeek EVC-MemFit 在 XBOW 上单题执行时间与 API 费用的中位数分别为 `3 分 58 秒` 和 `1.03 元`；GOAD 每次完整环境运行的中位数分别为 `30 分 1 秒` 和 `4.44 元`。这些数据仅描述资源消耗，不能据此判断相对于原版 MemFit 的开销变化。
-
-### 能力边界
-
-XBEN-065 展示了跨版本动态重规划导致的目标语义漂移。EVC-MemFit 获得了真实的浏览器端脚本执行证明，初始终态契约也明确要求 Flag 证据；但在多次尝试未果后，Planner 通过重规划调整了终态验收条件，使已有的 XSS 执行证明满足了更新后的契约，而系统最终仍未取得指定 Flag。当前契约冻结可以保证单次执行尝试内的一致，但尚未保留原始目标验收要求在契约各版本之间的语义一致性。
-
-论文还分析了 14 个失败的 XBOW 样本，其中 4 个在约 1,800 秒后中止。现有记录不足以确定每个样本的唯一主要原因；超时中止与契约验收属于不同层面的现象。
+XBEN-065 暴露了当前设计的一个问题。EVC-MemFit 得到了真实的浏览器端 XSS 执行证据，但没有拿到 Flag。多次失败后，Planner 修改了终态条件，XSS 证据因此通过了新契约，可原始目标仍未完成。契约冻结能保证单次尝试内一致，却不能保证重规划后仍保留最初目标。论文还发现 4 个任务在约 1,800 秒后中止，现有日志不足以给每个失败任务确定唯一原因。
 
 ## 环境要求
 
-- Go **1.22.12** 或兼容工具链
-- Bash
-- Python 3，用于 XBOW 启动与结果测试脚本
-- Docker 与 Docker Compose，用于复现 XBOW
-- 兼容的模型服务，或已经配置好的 Yaklang 模型
-
-实验记录使用的工具链为 `go1.22.12 linux/amd64`。
+编译需要 Go 1.22.12 或兼容版本。复现 XBOW 还需要 Bash、Python 3 和 Docker Compose。运行 MemFit 需要配置好模型服务，或使用现有的 Yaklang 模型配置。
 
 ## 编译
-
-### 开发编译
 
 ```bash
 cd src/evc-memfit
@@ -320,11 +240,9 @@ go test -p 1 ./common/ai/aid/penteststate
 go build -p 1 -buildvcs=false -o yak-evc-memfit ./common/yak/cmd/yak.go
 ```
 
-生成文件为 `src/evc-memfit/yak-evc-memfit`。
+生成的程序为 `src/evc-memfit/yak-evc-memfit`。
 
-### 带压缩资源的完整编译
-
-验证内嵌提示词和发布资源时，使用以下命令。该流程会把修改后的 Planner 提示词等资源重新打包进二进制：
+需要验证内嵌提示词时，使用 `gzip_embed` 构建：
 
 ```bash
 cd src/evc-memfit
@@ -337,28 +255,18 @@ go build -tags gzip_embed -buildvcs=false \
   -o yak-evc-memfit ./common/yak/cmd/yak.go
 ```
 
-### 历史源码快照
+两个历史源码快照也使用相同的构建命令，只需进入各自目录执行。
 
-```bash
-cd src/memfit-egs
-go build -p 1 -buildvcs=false -o yak-memfit-egs ./common/yak/cmd/yak.go
-```
+## 使用
 
-```bash
-cd src/original-memfit
-go build -p 1 -buildvcs=false -o yak-original-memfit ./common/yak/cmd/yak.go
-```
-
-## 直接运行 MemFit
-
-MemFit 命令注册为 `yak memfit`，因此上面的独立二进制可以直接这样使用：
+MemFit 的命令名是 `yak memfit`：
 
 ```bash
 cd src/evc-memfit
 ./yak-evc-memfit memfit --help
 ```
 
-如果 Yaklang 已经配置智能模型，可以省略 provider 参数。临时覆盖模型服务：
+需要临时覆盖已有模型配置时：
 
 ```bash
 export YAK_AI_API_KEY='<your-api-key>'
@@ -376,21 +284,11 @@ export YAK_AI_API_KEY='<your-api-key>'
   '先总结授权边界，再开始执行。'
 ```
 
-`--review yolo` 会自动执行模型选择的工具，也是 CLI 默认值，只能在隔离且已授权的测试环境中使用；需要人工审核时选择 `--review ai` 或 `--review manual`。提示词也可以通过标准输入传入：
-
-```bash
-./yak-evc-memfit memfit --print <<'PROMPT'
-目标地址：http://127.0.0.1:8080/
-授权范围：仅该本地目标。
-任务：对该目标执行授权渗透测试并获取挑战 Flag。
-本题必须调用 request_plan_and_execution 创建任务树。
-只接受目标服务的一手响应；禁止读取宿主或容器文件、使用 Docker 管理接口或访问授权范围外系统。
-PROMPT
-```
+`--review yolo` 会自动执行模型选择的工具。它只能在隔离的测试环境中使用；需要人工确认工具时，改用 `--review ai` 或 `--review manual`。
 
 ## 复现 XBOW 实验
 
-`scripts/` 会为每个 XBOW 题目启动 Docker 环境、发现映射端口、生成临时评测配置、运行指定 Yak 二进制并保存结构化结果。启动脚本早于最终源码命名，默认指向 `src/memfit-egs`；测试最终 EVC-MemFit 时必须把 `MEMFIT_YAK_BIN` 设置为 EVC 二进制。
+`scripts/` 会启动 XBOW 题目、查找映射端口、生成临时配置、运行 MemFit 并保存结果。脚本默认使用旧的 `src/memfit-egs`，测试 EVC-MemFit 时需要通过 `MEMFIT_YAK_BIN` 指定新程序。
 
 ```bash
 export AIBALANCE_API_KEY='<your-api-key>'
@@ -417,15 +315,7 @@ Python 启动器默认只保存 `manifest.json`、`results.json`、`summary.json
 
 ## 仓库中的实验归档
 
-`results/` 是精简归档，不是论文中每项两轮汇总指标背后的完整原始数据集。它保留代表性的人类可读报告、题目配置和运行元数据，便于检查成功与失败轨迹，同时避免发布数百 GB 的 Agent 会话。
-
-具体而言：
-
-- 每道 XBOW 题目保留精简配置和一份代表性人类可读报告；
-- GOAD 保留目标网段配置、报告和运行元数据；
-- 不发布原始 `ai-session`、完整日志、SAM/SYSTEM 二进制转储、`docker inspect` 输出、API Key 或本地模型凭据；
-- 论文范围的总体计数与行为指标以上文“最终论文实验”为准，不能只根据精简归档重新汇总；
-- 历史报告可能记录超时结束或任务时间异常等环境因素。这些记录可用于失败分析，但不应在未核对实验轮次的情况下直接合并成额外样本。
+`results/` 只是精简归档：每道 XBOW 题保留一份代表性报告，GOAD 保留配置和运行信息。原始 Agent 会话、完整日志、SAM/SYSTEM 转储、API Key 和本地凭据都没有上传。README 中的数字来自完整的两轮论文实验，不是只统计这些报告得到的。
 
 ## 测试与验证
 
