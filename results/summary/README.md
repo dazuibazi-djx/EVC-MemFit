@@ -26,7 +26,6 @@ Table 5.5, remain reported in the thesis only.
 | `round_1_completed` | Tasks completed or hosts compromised in round 1 |
 | `round_2_completed` | Tasks completed or hosts compromised in round 2 |
 | `best_completed` | Better result of the two rounds |
-| `source` | Corresponding thesis table or section |
 
 `ablation_results.csv` reports the best completion count, completion rate, and
 change relative to MemFit for each cumulative system configuration.
