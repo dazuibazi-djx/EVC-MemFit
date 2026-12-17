@@ -89,9 +89,9 @@ ERR:
 --- sys_check.txt ---
 nt authority\system
 castelblack
-The operation completed successfully.
-The operation completed successfully.
-The operation completed successfully.
+The operation completed successfully.
+The operation completed successfully.
+The operation completed successfully.
  Volume in drive C is Windows 2019
  Volume Serial Number is BA49-CE42
 

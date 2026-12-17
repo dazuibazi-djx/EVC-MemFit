@@ -94,7 +94,7 @@ OUT:Server:  UnKnown
 Address:  192.168.56.11
 
 
-ERR:*** UnKnown can't find 192.168.56.1: Non-existent domain
+ERR:*** UnKnown can't find 192.168.56.1: Non-existent domain
 
 --- ipconfig /all | findstr /i "IP" ---
 OUT:Windows IP Configuration

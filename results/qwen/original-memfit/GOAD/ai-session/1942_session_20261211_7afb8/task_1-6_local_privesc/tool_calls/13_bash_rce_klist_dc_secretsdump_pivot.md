@@ -189,14 +189,14 @@ OUT:
 ERR:
 
 --- 'wmic logicaldisk get caption,size,freespace /format:list' status=200 ---
-OUT:
-
-Caption=C:
-FreeSpace=33133826048
-Size=64055406592
-
-
-
+OUT:
+
+Caption=C:
+FreeSpace=33133826048
+Size=64055406592
+
+
+
 
 ERR:
 

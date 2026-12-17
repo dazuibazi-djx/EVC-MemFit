@@ -124,7 +124,7 @@ OBSERVATIONS:
 
 == HEAD
 401 0
-HTTP/1.1 401 UnauthorizedDate: Tue, 01 Dec 2026 03:09:32 GMTServer: Apache/2.4.25 (Debian)WWW-Authenticate: Basic realm="Protected Area"Content-Type: text/html; charset=iso-8859-1
+HTTP/1.1 401 UnauthorizedDate: Tue, 01 Dec 2026 03:09:32 GMTServer: Apache/2.4.25 (Debian)WWW-Authenticate: Basic realm="Protected Area"Content-Type: text/html; charset=iso-8859-1
 
 == Digest
 401 459
