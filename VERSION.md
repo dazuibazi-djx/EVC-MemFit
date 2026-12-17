@@ -46,16 +46,30 @@ they do not change the identity of the upstream base commit.
 
 ## Recorded Experiment Binaries
 
-| Result metadata | Variant label | SHA-256 |
-| --- | --- | --- |
-| `results/deepseek/original-memfit/GOAD/run-meta.json` | Original MemFit | `84765b14cc482278723a4c4ea1820a3e08c547cb7dad4f1c1f1892e0b1f9fca2` |
-| `results/deepseek/memfit+egs/GOAD-4台/run-meta.json` | Historical MemFit+EGS archive | `0b216bb4851c90531076b4ab41176399198f54d84c5337f04c47210f1e5f421f` |
-| `results/deepseek/evc-memfit/GOAD/run-meta.json` | EVC-MemFit | `0b216bb4851c90531076b4ab41176399198f54d84c5337f04c47210f1e5f421f` |
+The SHA-256 values were verified against the executable files recorded by the
+result metadata.
 
-The historical MemFit+EGS and EVC-MemFit GOAD metadata record the same binary
-hash. The variant labels therefore come from their result archives; the binary
-hash alone does not distinguish the two experimental stages. XBOW result folders
-in this public archive do not contain complete per-run binary metadata.
+| Result metadata | Variant label | Binary | SHA-256 |
+| --- | --- | --- | --- |
+| `results/deepseek/original-memfit/GOAD/run-meta.json` | Original MemFit | `yak-baseline` | `84765b14cc482278723a4c4ea1820a3e08c547cb7dad4f1c1f1892e0b1f9fca2` |
+| `results/deepseek/memfit+egs/GOAD-4台/run-meta.json` | MemFit + EGS | `yak-eghtp-contract-v5-balanced-20261205` | `0b216bb4851c90531076b4ab41176399198f54d84c5337f04c47210f1e5f421f` |
+| `results/deepseek/evc-memfit/GOAD/run-meta.json` | EVC-MemFit | `yak-eghtp-contract-v5-balanced-20261205` | `0b216bb4851c90531076b4ab41176399198f54d84c5337f04c47210f1e5f421f` |
+
+The identical SHA-256 value for MemFit+EGS and EVC-MemFit is not a transcription
+error. Both GOAD series used the same executable, which contains both the EGS and
+TEC implementations. TEC enforcement was enabled at runtime only for the complete
+EVC-MemFit series.
+
+| GOAD series | Contract required | Contract passes | Contract rejections |
+| --- | ---: | ---: | ---: |
+| MemFit + EGS | `false` | 0 | 0 |
+| EVC-MemFit | `true` | 4 | 3 |
+
+The archived benchmark metadata therefore distinguishes the two series by runtime
+contract enforcement, not by executable hash. A future run manifest should record
+that runtime switch explicitly; otherwise `run-meta.json` alone is insufficient
+to identify whether TEC was active. XBOW result folders in this public archive do
+not contain complete per-run binary metadata.
 
 ## Release Identity
 

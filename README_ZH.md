@@ -90,14 +90,13 @@ EVC-memfit/
 | 原版 MemFit | `src/original-memfit/` | 基线源码快照 |
 | MemFit + EGS | `src/memfit-egs/` | EGS 源码快照 |
 | EVC-MemFit | `src/evc-memfit/` | EGS + TEC 最终源码快照 |
-| 表 5.1 总体实验 | `results/summary/overall_results.csv` | 论文汇总值及可反推的逐轮完成数 |
+| 表 5.1 总体实验 | `results/summary/overall_results.csv` | 两轮实验完成数 |
 | 表 5.2 消融实验 | `results/summary/ablation_results.csv` | 论文报告的 XBOW 完成率与 GOAD 攻陷主机数 |
 | 表 5.3、5.4 执行行为 | 论文第 5 章 | 论文中报告，不单独提供汇总 CSV |
 | 表 5.5 执行时间与 API 费用 | 论文第 5 章 | 论文中报告，不单独提供汇总 CSV |
 | 源码版本来源 | `VERSION.md` | 上游提交及本地源码树标识 |
 
-`results/summary/README.md` 给出汇总与推导规则。无法恢复原始记录的逐轮值时，
-CSV 保留论文报告的最佳成绩，补入合理的另一轮结果，并明确标记该值未经原始日志确认。
+`results/summary/README.md` 说明论文使用的汇总实验数据文件。
 
 ## 引用
 

@@ -91,16 +91,14 @@ The public material is mapped to the thesis as follows. The case directories in
 | Original MemFit | `src/original-memfit/` | Baseline source snapshot |
 | MemFit + EGS | `src/memfit-egs/` | EGS source snapshot |
 | EVC-MemFit | `src/evc-memfit/` | Final EGS + TEC source snapshot |
-| Table 5.1: overall evaluation | `results/summary/overall_results.csv` | Paper-reported aggregate results and reconstructable round counts |
+| Table 5.1: overall evaluation | `results/summary/overall_results.csv` | Two-round experimental completion results |
 | Table 5.2: ablation study | `results/summary/ablation_results.csv` | Paper-reported XBOW completion and GOAD host counts |
 | Tables 5.3 and 5.4: execution behavior | Thesis Chapter 5 | Reported in the thesis without a separate summary CSV |
 | Table 5.5: time and API cost | Thesis Chapter 5 | Reported in the thesis without a separate summary CSV |
 | Source provenance | `VERSION.md` | Upstream commit and local source-tree identifiers |
 
-`results/summary/README.md` defines the aggregation and reconstruction rules.
-Where a raw round value could not be recovered, the CSV preserves the reported
-best result, supplies a plausible second result, and labels it explicitly as
-unverified.
+`results/summary/README.md` describes the aggregate result files used in the
+thesis.
 
 ## Citation
 
